@@ -1,0 +1,40 @@
+# OS & IDE
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.iml
+
+# Secrets & local runtime state (NEVER commit)
+*.key
+*.pem
+*.crt
+*.p12
+trusted_devices.json
+config.local.json
+.env
+.env.*
+
+# Go (pc-agent)
+pc-agent/bin/
+pc-agent/*.exe
+pc-agent/*.dll
+pc-agent/*.test
+pc-agent/coverage.out
+
+# Flutter / Dart / Android (android-app)
+android-app/.dart_tool/
+android-app/.flutter-plugins
+android-app/.flutter-plugins-dependencies
+android-app/.packages
+android-app/build/
+android-app/android/.gradle/
+android-app/android/local.properties
+android-app/android/app/debug/
+android-app/android/app/release/
+android-app/android/key.properties
+*.jks
+*.keystore
+*.apk
+*.aab

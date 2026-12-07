@@ -1,0 +1,137 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "phoneTyping WebSocket & Discovery Protocol v1",
+  "description": "Shared protocol contract between Go pc-agent (WSS Server) and Flutter android-app (Client).",
+  "version": "1.0.0",
+  "defaults": {
+    "wss_port": 17890,
+    "discovery_udp_port": 17891,
+    "heartbeat_interval_ms": 3000,
+    "heartbeat_timeout_ms": 8000,
+    "dedup_cache_capacity": 500,
+    "dedup_ttl_seconds": 60,
+    "usb_loopback_host": "127.0.0.1"
+  },
+  "qr_pairing_payload": {
+    "type": "object",
+    "required": ["v", "device_id", "pc_name", "port", "token", "cert_sha256", "ips"],
+    "properties": {
+      "v": { "type": "integer", "const": 1 },
+      "device_id": { "type": "string", "description": "Stable UUID of the PC agent" },
+      "pc_name": { "type": "string", "description": "Human-readable hostname" },
+      "port": { "type": "integer", "minimum": 1024, "maximum": 65535 },
+      "token": { "type": "string", "description": "High-entropy pairing token (base64url)" },
+      "cert_sha256": { "type": "string", "description": "Uppercase hex SHA-256 fingerprint of PC self-signed TLS certificate" },
+      "ips": {
+        "type": "array",
+        "items": { "type": "string" },
+        "description": "Candidate non-virtual LAN IPv4 addresses sorted deterministically"
+      }
+    }
+  },
+  "udp_discovery_packet": {
+    "request": {
+      "type": "object",
+      "required": ["magic", "v", "action"],
+      "properties": {
+        "magic": { "const": "PHONETYPING_DISCOVER" },
+        "v": { "const": 1 },
+        "action": { "const": "probe" },
+        "target_device_id": { "type": "string", "description": "Optional specific paired PC device_id" }
+      }
+    },
+    "response": {
+      "type": "object",
+      "required": ["magic", "v", "action", "device_id", "pc_name", "port", "cert_sha256"],
+      "properties": {
+        "magic": { "const": "PHONETYPING_DISCOVER" },
+        "v": { "const": 1 },
+        "action": { "const": "announce" },
+        "device_id": { "type": "string" },
+        "pc_name": { "type": "string" },
+        "port": { "type": "integer" },
+        "cert_sha256": { "type": "string", "description": "Fingerprint only; never leaks pairing token" }
+      }
+    }
+  },
+  "envelope": {
+    "type": "object",
+    "required": ["type", "msg_id", "ts"],
+    "properties": {
+      "type": {
+        "type": "string",
+        "enum": [
+          "auth",
+          "auth_ok",
+          "auth_error",
+          "text_commit",
+          "key_action",
+          "clipboard_push",
+          "ack",
+          "ping",
+          "pong"
+        ]
+      },
+      "msg_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+      "ts": { "type": "integer", "description": "Unix timestamp in milliseconds" },
+      "payload": { "type": "object" }
+    }
+  },
+  "messages": {
+    "auth": {
+      "required": ["client_id", "client_name", "token", "channel"],
+      "properties": {
+        "client_id": { "type": "string" },
+        "client_name": { "type": "string" },
+        "token": { "type": "string" },
+        "channel": { "type": "string", "enum": ["usb", "wifi"] }
+      }
+    },
+    "text_commit": {
+      "required": ["text"],
+      "properties": {
+        "text": { "type": "string", "maxLength": 20000 },
+        "mode": { "type": "string", "enum": ["unicode", "clipboard_paste"], "default": "unicode" },
+        "append_enter": { "type": "boolean", "default": false }
+      }
+    },
+    "key_action": {
+      "required": ["key"],
+      "properties": {
+        "key": {
+          "type": "string",
+          "enum": [
+            "ENTER",
+            "BACKSPACE",
+            "TAB",
+            "ESC",
+            "CTRL_A",
+            "CTRL_C",
+            "CTRL_V",
+            "CTRL_Z",
+            "ARROW_UP",
+            "ARROW_DOWN",
+            "ARROW_LEFT",
+            "ARROW_RIGHT"
+          ]
+        },
+        "repeat": { "type": "integer", "minimum": 1, "maximum": 50, "default": 1 }
+      }
+    },
+    "clipboard_push": {
+      "required": ["text"],
+      "properties": {
+        "text": { "type": "string", "maxLength": 100000 }
+      }
+    },
+    "ack": {
+      "required": ["ref_msg_id", "status"],
+      "properties": {
+        "ref_msg_id": { "type": "string" },
+        "status": { "type": "string", "enum": ["ok", "dedup", "error"] },
+        "error_code": { "type": "string" },
+        "detail": { "type": "string" }
+      }
+    }
+  }
+}
