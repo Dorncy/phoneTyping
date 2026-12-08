@@ -3,10 +3,10 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/app_theme.dart';
 import '../../core/connection_manager.dart';
 import '../../core/models.dart';
 import '../../core/storage_service.dart';
-import '../../main.dart';
 import '../../service/background_monitor.dart';
 import '../pairing/pairing_page.dart';
 import '../settings/settings_page.dart';
@@ -127,7 +127,7 @@ LiveInputDelta computeLiveInputDelta(String previous, String current) {
 }
 
 /**
- * Primary typing interface with streamlined Midnight Precision layout and optional shortcut panel.
+ * Primary typing interface with streamlined Warm Linen / Midnight Precision layout and optional shortcut panel.
  */
 class HomePage extends StatefulWidget {
   /**
@@ -139,12 +139,17 @@ class HomePage extends StatefulWidget {
     required this.connectionManager,
     required this.backgroundMonitor,
     this.initialShowShortcutPanel,
+    this.themePreference = AppThemePreference.light,
+    this.onThemePreferenceChanged,
   });
 
   final StorageService storageService;
   final ConnectionManager connectionManager;
   final BackgroundMonitor backgroundMonitor;
   final bool? initialShowShortcutPanel;
+  final AppThemePreference themePreference;
+  final Future<void> Function(AppThemePreference preference)?
+  onThemePreferenceChanged;
 
   @override
   State<HomePage> createState() => _HomePageState();
@@ -423,6 +428,21 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
+  Future<void> _handleThemePreferenceChanged(AppThemePreference next) async {
+    if (widget.onThemePreferenceChanged != null) {
+      await widget.onThemePreferenceChanged!(next);
+    } else {
+      await widget.storageService.saveThemePreference(next);
+    }
+  }
+
+  Future<void> _toggleThemePreference() async {
+    final next = widget.themePreference == AppThemePreference.dark
+        ? AppThemePreference.light
+        : AppThemePreference.dark;
+    await _handleThemePreferenceChanged(next);
+  }
+
   Future<void> _openSettingsPage() async {
     await Navigator.of(context).push<void>(
       MaterialPageRoute<void>(
@@ -431,6 +451,8 @@ class _HomePageState extends State<HomePage> {
           backgroundMonitorEnabled: _backgroundMonitorEnabled,
           textCommitMode: _commitMode,
           showShortcutPanel: _showShortcutPanel,
+          themePreference: widget.themePreference,
+          onThemePreferenceChanged: _handleThemePreferenceChanged,
           onBackgroundMonitorChanged: (enabled) async {
             await widget.storageService.saveBackgroundMonitorEnabled(enabled);
             await widget.backgroundMonitor.setEnabled(
@@ -524,6 +546,9 @@ class _HomePageState extends State<HomePage> {
 
   @override
   Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    final isDarkTheme = widget.themePreference == AppThemePreference.dark;
+
     return AnimatedBuilder(
       animation: widget.connectionManager,
       builder: (context, _) {
@@ -532,6 +557,7 @@ class _HomePageState extends State<HomePage> {
             !snapshot.isConnected || snapshot.lastErrorCode != null;
 
         return Scaffold(
+          backgroundColor: palette.background,
           appBar: AppBar(
             titleSpacing: 16,
             title: Row(
@@ -548,13 +574,13 @@ class _HomePageState extends State<HomePage> {
                         width: 28,
                         height: 28,
                         decoration: BoxDecoration(
-                          color: MidnightPalette.surfaceAlt,
+                          color: palette.surfaceAlt,
                           borderRadius: BorderRadius.circular(8),
                         ),
-                        child: const Icon(
+                        child: Icon(
                           Icons.keyboard_alt_rounded,
                           size: 18,
-                          color: MidnightPalette.accent,
+                          color: palette.accent,
                         ),
                       );
                     },
@@ -572,6 +598,16 @@ class _HomePageState extends State<HomePage> {
               ],
             ),
             actions: <Widget>[
+              IconButton(
+                key: const Key('toggle_theme_button'),
+                tooltip: isDarkTheme ? '切換淺色模式' : '切換深色模式',
+                onPressed: _toggleThemePreference,
+                icon: Icon(
+                  isDarkTheme
+                      ? Icons.light_mode_rounded
+                      : Icons.dark_mode_rounded,
+                ),
+              ),
               IconButton(
                 key: const Key('open_pairing_button'),
                 tooltip: '掃碼配對',
@@ -591,16 +627,16 @@ class _HomePageState extends State<HomePage> {
             child: ListView(
               padding: const EdgeInsets.fromLTRB(16, 6, 16, 24),
               children: <Widget>[
-                _buildStatusCapsule(snapshot),
+                _buildStatusCapsule(palette, snapshot),
                 if (showNotice) ...<Widget>[
                   const SizedBox(height: 10),
-                  _buildStatusNotice(snapshot),
+                  _buildStatusNotice(palette, snapshot),
                 ],
                 const SizedBox(height: 14),
-                _buildInputCard(),
+                _buildInputCard(palette),
                 if (_showShortcutPanel) ...<Widget>[
                   const SizedBox(height: 14),
-                  _buildShortcutPanel(),
+                  _buildShortcutPanel(palette),
                 ],
               ],
             ),
@@ -610,37 +646,40 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  Widget _buildStatusCapsule(ConnectionSnapshot snapshot) {
+  Widget _buildStatusCapsule(AppPalette palette, ConnectionSnapshot snapshot) {
     final bool connected = snapshot.isConnected;
     final Color statusColor;
     final String statusLabel;
 
     if (snapshot.status == ConnectionStateStatus.unpaired) {
-      statusColor = MidnightPalette.textMuted;
+      statusColor = palette.textMuted;
       statusLabel = '未配對';
     } else if (connected) {
       final isUsb = snapshot.activeChannel == ConnectionChannel.usb;
-      statusColor = isUsb ? MidnightPalette.usbGreen : MidnightPalette.accent;
+      statusColor = isUsb ? palette.usbGreen : palette.wifiBlue;
       statusLabel = isUsb ? 'USB 已連線' : 'Wi-Fi 已連線';
     } else if (snapshot.status == ConnectionStateStatus.connecting ||
         snapshot.status == ConnectionStateStatus.reconnecting) {
-      statusColor = MidnightPalette.warning;
+      statusColor = palette.warning;
       statusLabel = '重連中';
     } else {
-      statusColor = MidnightPalette.error;
+      statusColor = palette.error;
       statusLabel = '未連線';
     }
 
     final nextChannel = snapshot.activeChannel == ConnectionChannel.usb
         ? ConnectionChannel.wifi
         : ConnectionChannel.usb;
+    final accentTextColor = palette.isDark
+        ? palette.accent
+        : palette.accentSecondary;
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       decoration: BoxDecoration(
-        color: MidnightPalette.surface,
+        color: palette.surface,
         borderRadius: BorderRadius.circular(28),
-        border: Border.all(color: MidnightPalette.border),
+        border: Border.all(color: palette.border),
       ),
       child: Row(
         children: <Widget>[
@@ -652,7 +691,9 @@ class _HomePageState extends State<HomePage> {
               shape: BoxShape.circle,
               boxShadow: <BoxShadow>[
                 BoxShadow(
-                  color: statusColor.withValues(alpha: 0.55),
+                  color: statusColor.withValues(
+                    alpha: palette.isDark ? 0.55 : 0.35,
+                  ),
                   blurRadius: 8,
                   spreadRadius: 1,
                 ),
@@ -675,8 +716,8 @@ class _HomePageState extends State<HomePage> {
                 '· ${snapshot.pairedPc!.pcName}',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  color: MidnightPalette.textMuted,
+                style: TextStyle(
+                  color: palette.textMuted,
                   fontSize: 12.5,
                 ),
               ),
@@ -688,14 +729,14 @@ class _HomePageState extends State<HomePage> {
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
               decoration: BoxDecoration(
-                color: MidnightPalette.surfaceAlt,
+                color: palette.surfaceAlt,
                 borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: MidnightPalette.border),
+                border: Border.all(color: palette.border),
               ),
               child: Text(
                 '${snapshot.rttMs} ms',
-                style: const TextStyle(
-                  color: MidnightPalette.textMuted,
+                style: TextStyle(
+                  color: palette.textMuted,
                   fontSize: 11,
                   fontFamily: 'monospace',
                 ),
@@ -707,16 +748,16 @@ class _HomePageState extends State<HomePage> {
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
               decoration: BoxDecoration(
-                color: MidnightPalette.warning.withValues(alpha: 0.16),
+                color: palette.warning.withValues(alpha: 0.14),
                 borderRadius: BorderRadius.circular(10),
                 border: Border.all(
-                  color: MidnightPalette.warning.withValues(alpha: 0.55),
+                  color: palette.warning.withValues(alpha: 0.5),
                 ),
               ),
               child: Text(
                 '待送 ${snapshot.pendingCount}',
-                style: const TextStyle(
-                  color: MidnightPalette.warning,
+                style: TextStyle(
+                  color: palette.warning,
                   fontSize: 11,
                   fontWeight: FontWeight.w600,
                 ),
@@ -726,6 +767,7 @@ class _HomePageState extends State<HomePage> {
           if (snapshot.pairedPc != null) ...<Widget>[
             const SizedBox(width: 4),
             _buildCompactIconAction(
+              palette: palette,
               tooltip: nextChannel == ConnectionChannel.usb
                   ? '切換至 USB'
                   : '切換至 Wi-Fi',
@@ -738,6 +780,7 @@ class _HomePageState extends State<HomePage> {
             ),
             const SizedBox(width: 2),
             _buildCompactIconAction(
+              palette: palette,
               tooltip: '立即重連',
               icon: Icons.refresh_rounded,
               onPressed: () {
@@ -747,8 +790,8 @@ class _HomePageState extends State<HomePage> {
           ] else
             FilledButton.tonal(
               style: FilledButton.styleFrom(
-                backgroundColor: MidnightPalette.accent.withValues(alpha: 0.18),
-                foregroundColor: MidnightPalette.accent,
+                backgroundColor: palette.accent.withValues(alpha: 0.16),
+                foregroundColor: accentTextColor,
                 padding: const EdgeInsets.symmetric(
                   horizontal: 12,
                   vertical: 6,
@@ -765,6 +808,7 @@ class _HomePageState extends State<HomePage> {
   }
 
   Widget _buildCompactIconAction({
+    required AppPalette palette,
     required String tooltip,
     required IconData icon,
     required VoidCallback onPressed,
@@ -777,17 +821,17 @@ class _HomePageState extends State<HomePage> {
         child: Container(
           padding: const EdgeInsets.all(6),
           decoration: BoxDecoration(
-            color: MidnightPalette.surfaceAlt,
+            color: palette.surfaceAlt,
             borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: MidnightPalette.border),
+            border: Border.all(color: palette.border),
           ),
-          child: Icon(icon, size: 16, color: MidnightPalette.textPrimary),
+          child: Icon(icon, size: 16, color: palette.textPrimary),
         ),
       ),
     );
   }
 
-  Widget _buildStatusNotice(ConnectionSnapshot snapshot) {
+  Widget _buildStatusNotice(AppPalette palette, ConnectionSnapshot snapshot) {
     final bool isConnectedWarning =
         snapshot.isConnected && snapshot.lastErrorCode != null;
     final String message;
@@ -801,18 +845,18 @@ class _HomePageState extends State<HomePage> {
     }
 
     final Color accentColor = isConnectedWarning
-        ? MidnightPalette.warning
-        : (snapshot.lastErrorCode != null
-              ? MidnightPalette.error
-              : MidnightPalette.accent);
+        ? palette.warning
+        : (snapshot.lastErrorCode != null ? palette.error : palette.accent);
 
     return Container(
       key: const Key('status_notice_banner'),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       decoration: BoxDecoration(
-        color: accentColor.withValues(alpha: 0.12),
+        color: accentColor.withValues(alpha: palette.isDark ? 0.12 : 0.10),
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: accentColor.withValues(alpha: 0.55)),
+        border: Border.all(
+          color: accentColor.withValues(alpha: palette.isDark ? 0.55 : 0.45),
+        ),
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -828,9 +872,9 @@ class _HomePageState extends State<HomePage> {
           Expanded(
             child: Text(
               message,
-              style: const TextStyle(
+              style: TextStyle(
                 fontSize: 12.5,
-                color: MidnightPalette.textPrimary,
+                color: palette.textPrimary,
                 height: 1.4,
               ),
             ),
@@ -840,14 +884,14 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  Widget _buildInputCard() {
+  Widget _buildInputCard(AppPalette palette) {
     final isDraft = _inputMode == InputMode.draft;
     final isClipboardPaste = _commitMode == TextCommitMode.clipboardPaste;
 
     return Card(
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(16),
-        side: const BorderSide(color: MidnightPalette.border),
+        side: BorderSide(color: palette.border),
       ),
       child: Padding(
         padding: const EdgeInsets.all(14),
@@ -856,7 +900,7 @@ class _HomePageState extends State<HomePage> {
           children: <Widget>[
             Row(
               children: <Widget>[
-                _buildInputModeToggle(),
+                _buildInputModeToggle(palette),
                 const Spacer(),
                 Tooltip(
                   message: isClipboardPaste
@@ -873,13 +917,17 @@ class _HomePageState extends State<HomePage> {
                       ),
                       decoration: BoxDecoration(
                         color: isClipboardPaste
-                            ? MidnightPalette.indigo.withValues(alpha: 0.22)
-                            : MidnightPalette.surfaceAlt,
+                            ? palette.accentSecondary.withValues(
+                                alpha: palette.isDark ? 0.22 : 0.14,
+                              )
+                            : palette.surfaceAlt,
                         borderRadius: BorderRadius.circular(10),
                         border: Border.all(
                           color: isClipboardPaste
-                              ? MidnightPalette.indigo
-                              : MidnightPalette.border,
+                              ? palette.accentSecondary.withValues(
+                                  alpha: palette.isDark ? 1.0 : 0.65,
+                                )
+                              : palette.border,
                         ),
                       ),
                       child: Row(
@@ -889,8 +937,8 @@ class _HomePageState extends State<HomePage> {
                             Icons.content_paste_rounded,
                             size: 16,
                             color: isClipboardPaste
-                                ? const Color(0xFFA5B4FC)
-                                : MidnightPalette.textMuted,
+                                ? palette.accentSecondaryForeground
+                                : palette.textMuted,
                           ),
                           const SizedBox(width: 5),
                           Text(
@@ -899,8 +947,8 @@ class _HomePageState extends State<HomePage> {
                               fontSize: 12,
                               fontWeight: FontWeight.w600,
                               color: isClipboardPaste
-                                  ? const Color(0xFFA5B4FC)
-                                  : MidnightPalette.textMuted,
+                                  ? palette.accentSecondaryForeground
+                                  : palette.textMuted,
                             ),
                           ),
                         ],
@@ -920,10 +968,10 @@ class _HomePageState extends State<HomePage> {
                   maxLines: 10,
                   keyboardType: TextInputType.multiline,
                   textInputAction: TextInputAction.newline,
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 16,
                     height: 1.5,
-                    color: MidnightPalette.textPrimary,
+                    color: palette.textPrimary,
                   ),
                   decoration: InputDecoration(
                     contentPadding: const EdgeInsets.all(14),
@@ -941,14 +989,14 @@ class _HomePageState extends State<HomePage> {
                           if (stripLiveSentinel(value.text).isNotEmpty) {
                             return const SizedBox.shrink();
                           }
-                          return const Padding(
-                            padding: EdgeInsets.all(14),
+                          return Padding(
+                            padding: const EdgeInsets.all(14),
                             child: Text(
                               '即時同步模式：選字確認後自動輸入，空白時按鍵盤清除鍵亦可刪除電腦字元...',
                               style: TextStyle(
                                 fontSize: 16,
                                 height: 1.5,
-                                color: MidnightPalette.textMuted,
+                                color: palette.textMuted,
                               ),
                             ),
                           );
@@ -965,7 +1013,7 @@ class _HomePageState extends State<HomePage> {
                   OutlinedButton(
                     key: const Key('clear_input_button'),
                     style: OutlinedButton.styleFrom(
-                      foregroundColor: MidnightPalette.textMuted,
+                      foregroundColor: palette.textMuted,
                       padding: const EdgeInsets.symmetric(
                         horizontal: 12,
                         vertical: 12,
@@ -980,9 +1028,9 @@ class _HomePageState extends State<HomePage> {
                     child: FilledButton.tonalIcon(
                       key: const Key('send_enter_button'),
                       style: FilledButton.styleFrom(
-                        backgroundColor: MidnightPalette.surfaceAlt,
-                        foregroundColor: MidnightPalette.textPrimary,
-                        side: const BorderSide(color: MidnightPalette.border),
+                        backgroundColor: palette.surfaceAlt,
+                        foregroundColor: palette.textPrimary,
+                        side: BorderSide(color: palette.border),
                         padding: const EdgeInsets.symmetric(vertical: 12),
                       ),
                       onPressed: () => _sendDraft(appendEnter: true),
@@ -995,8 +1043,8 @@ class _HomePageState extends State<HomePage> {
                     child: FilledButton.icon(
                       key: const Key('send_text_button'),
                       style: FilledButton.styleFrom(
-                        backgroundColor: MidnightPalette.accent,
-                        foregroundColor: MidnightPalette.background,
+                        backgroundColor: palette.accent,
+                        foregroundColor: palette.onAccent,
                         padding: const EdgeInsets.symmetric(vertical: 12),
                       ),
                       onPressed: () => _sendDraft(appendEnter: false),
@@ -1009,18 +1057,18 @@ class _HomePageState extends State<HomePage> {
             else
               Row(
                 children: <Widget>[
-                  const Icon(
+                  Icon(
                     Icons.bolt_rounded,
                     size: 16,
-                    color: MidnightPalette.accent,
+                    color: palette.accent,
                   ),
                   const SizedBox(width: 6),
-                  const Expanded(
+                  Expanded(
                     child: Text(
                       '選字確認後將自動同步輸入至電腦',
                       style: TextStyle(
                         fontSize: 12.5,
-                        color: MidnightPalette.textMuted,
+                        color: palette.textMuted,
                       ),
                     ),
                   ),
@@ -1038,24 +1086,26 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  Widget _buildInputModeToggle() {
+  Widget _buildInputModeToggle(AppPalette palette) {
     return Container(
       padding: const EdgeInsets.all(3),
       decoration: BoxDecoration(
-        color: MidnightPalette.inputFill,
+        color: palette.isDark ? palette.inputFill : palette.surfaceAlt,
         borderRadius: BorderRadius.circular(11),
-        border: Border.all(color: MidnightPalette.border),
+        border: Border.all(color: palette.border),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
           _buildModeSegment(
+            palette: palette,
             mode: InputMode.draft,
             icon: Icons.edit_note_rounded,
             label: '草稿',
           ),
           const SizedBox(width: 3),
           _buildModeSegment(
+            palette: palette,
             mode: InputMode.live,
             icon: Icons.bolt_rounded,
             label: '即時',
@@ -1066,11 +1116,19 @@ class _HomePageState extends State<HomePage> {
   }
 
   Widget _buildModeSegment({
+    required AppPalette palette,
     required InputMode mode,
     required IconData icon,
     required String label,
   }) {
     final selected = _inputMode == mode;
+    final selectedFg = palette.isDark
+        ? palette.accent
+        : palette.accentSecondary;
+    final selectedBg = palette.isDark
+        ? palette.accent.withValues(alpha: 0.18)
+        : palette.surface;
+
     return InkWell(
       borderRadius: BorderRadius.circular(8),
       onTap: () => unawaited(_switchInputMode(mode)),
@@ -1078,13 +1136,11 @@ class _HomePageState extends State<HomePage> {
         duration: const Duration(milliseconds: 160),
         padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
         decoration: BoxDecoration(
-          color: selected
-              ? MidnightPalette.accent.withValues(alpha: 0.18)
-              : Colors.transparent,
+          color: selected ? selectedBg : Colors.transparent,
           borderRadius: BorderRadius.circular(8),
           border: Border.all(
             color: selected
-                ? MidnightPalette.accent.withValues(alpha: 0.6)
+                ? palette.accent.withValues(alpha: 0.6)
                 : Colors.transparent,
           ),
         ),
@@ -1094,9 +1150,7 @@ class _HomePageState extends State<HomePage> {
             Icon(
               icon,
               size: 16,
-              color: selected
-                  ? MidnightPalette.accent
-                  : MidnightPalette.textMuted,
+              color: selected ? selectedFg : palette.textMuted,
             ),
             const SizedBox(width: 5),
             Text(
@@ -1104,9 +1158,7 @@ class _HomePageState extends State<HomePage> {
               style: TextStyle(
                 fontSize: 12.5,
                 fontWeight: FontWeight.w600,
-                color: selected
-                    ? MidnightPalette.accent
-                    : MidnightPalette.textMuted,
+                color: selected ? selectedFg : palette.textMuted,
               ),
             ),
           ],
@@ -1115,7 +1167,11 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  Widget _buildShortcutPanel() {
+  Widget _buildShortcutPanel(AppPalette palette) {
+    final actionAccent = palette.isDark
+        ? palette.accent
+        : palette.accentSecondary;
+
     return Card(
       key: const Key('shortcut_panel'),
       child: Padding(
@@ -1125,10 +1181,10 @@ class _HomePageState extends State<HomePage> {
           children: <Widget>[
             Row(
               children: <Widget>[
-                const Icon(
+                Icon(
                   Icons.keyboard_command_key_rounded,
                   size: 17,
-                  color: MidnightPalette.accent,
+                  color: palette.accent,
                 ),
                 const SizedBox(width: 7),
                 const Text(
@@ -1157,9 +1213,9 @@ class _HomePageState extends State<HomePage> {
                       children: <Widget>[
                         Text(
                           _showExtendedKeys ? '收合方向鍵' : '方向與功能鍵',
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 12,
-                            color: MidnightPalette.accent,
+                            color: actionAccent,
                             fontWeight: FontWeight.w500,
                           ),
                         ),
@@ -1169,7 +1225,7 @@ class _HomePageState extends State<HomePage> {
                               ? Icons.expand_less_rounded
                               : Icons.expand_more_rounded,
                           size: 18,
-                          color: MidnightPalette.accent,
+                          color: actionAccent,
                         ),
                       ],
                     ),
@@ -1183,18 +1239,21 @@ class _HomePageState extends State<HomePage> {
               runSpacing: 8,
               children: <Widget>[
                 _buildShortcutButton(
+                  palette: palette,
                   key: const Key('key_enter'),
                   icon: Icons.keyboard_return_rounded,
                   label: 'Enter',
                   onPressed: () => _sendKey(KeyActionType.enter),
                 ),
                 _buildShortcutButton(
+                  palette: palette,
                   key: const Key('key_backspace'),
                   icon: Icons.backspace_outlined,
                   label: 'Backspace',
                   onPressed: () => _sendKey(KeyActionType.backspace),
                 ),
                 _buildShortcutButton(
+                  palette: palette,
                   key: const Key('key_clipboard_push'),
                   icon: Icons.content_paste_go_rounded,
                   label: '剪貼簿直送',
@@ -1202,21 +1261,25 @@ class _HomePageState extends State<HomePage> {
                   onPressed: _pushClipboardToPc,
                 ),
                 _buildShortcutButton(
+                  palette: palette,
                   key: const Key('key_ctrl_z'),
                   label: 'Ctrl+Z',
                   onPressed: () => _sendKey(KeyActionType.ctrlZ),
                 ),
                 _buildShortcutButton(
+                  palette: palette,
                   key: const Key('key_ctrl_a'),
                   label: 'Ctrl+A',
                   onPressed: () => _sendKey(KeyActionType.ctrlA),
                 ),
                 _buildShortcutButton(
+                  palette: palette,
                   key: const Key('key_ctrl_c'),
                   label: 'Ctrl+C',
                   onPressed: () => _sendKey(KeyActionType.ctrlC),
                 ),
                 _buildShortcutButton(
+                  palette: palette,
                   key: const Key('key_ctrl_v'),
                   label: 'Ctrl+V',
                   onPressed: () => _sendKey(KeyActionType.ctrlV),
@@ -1225,11 +1288,11 @@ class _HomePageState extends State<HomePage> {
             ),
             if (_showExtendedKeys) ...<Widget>[
               const Divider(height: 22),
-              const Text(
+              Text(
                 '方向鍵與功能鍵',
                 style: TextStyle(
                   fontSize: 12,
-                  color: MidnightPalette.textMuted,
+                  color: palette.textMuted,
                   fontWeight: FontWeight.w500,
                 ),
               ),
@@ -1239,35 +1302,41 @@ class _HomePageState extends State<HomePage> {
                 runSpacing: 8,
                 children: <Widget>[
                   _buildShortcutButton(
+                    palette: palette,
                     key: const Key('key_tab'),
                     icon: Icons.keyboard_tab_rounded,
                     label: 'Tab',
                     onPressed: () => _sendKey(KeyActionType.tab),
                   ),
                   _buildShortcutButton(
+                    palette: palette,
                     key: const Key('key_esc'),
                     label: 'Esc',
                     onPressed: () => _sendKey(KeyActionType.esc),
                   ),
                   _buildShortcutButton(
+                    palette: palette,
                     key: const Key('key_arrow_up'),
                     icon: Icons.arrow_upward_rounded,
                     label: '上',
                     onPressed: () => _sendKey(KeyActionType.arrowUp),
                   ),
                   _buildShortcutButton(
+                    palette: palette,
                     key: const Key('key_arrow_down'),
                     icon: Icons.arrow_downward_rounded,
                     label: '下',
                     onPressed: () => _sendKey(KeyActionType.arrowDown),
                   ),
                   _buildShortcutButton(
+                    palette: palette,
                     key: const Key('key_arrow_left'),
                     icon: Icons.arrow_back_rounded,
                     label: '左',
                     onPressed: () => _sendKey(KeyActionType.arrowLeft),
                   ),
                   _buildShortcutButton(
+                    palette: palette,
                     key: const Key('key_arrow_right'),
                     icon: Icons.arrow_forward_rounded,
                     label: '右',
@@ -1283,6 +1352,7 @@ class _HomePageState extends State<HomePage> {
   }
 
   Widget _buildShortcutButton({
+    required AppPalette palette,
     Key? key,
     IconData? icon,
     required String label,
@@ -1292,14 +1362,18 @@ class _HomePageState extends State<HomePage> {
     return Material(
       key: key,
       color: highlight
-          ? MidnightPalette.indigo.withValues(alpha: 0.2)
-          : MidnightPalette.surfaceAlt,
+          ? palette.accentSecondary.withValues(
+              alpha: palette.isDark ? 0.20 : 0.14,
+            )
+          : palette.surfaceAlt,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(10),
         side: BorderSide(
           color: highlight
-              ? MidnightPalette.indigo.withValues(alpha: 0.65)
-              : MidnightPalette.border,
+              ? palette.accentSecondary.withValues(
+                  alpha: palette.isDark ? 0.65 : 0.55,
+                )
+              : palette.border,
         ),
       ),
       child: InkWell(
@@ -1315,8 +1389,8 @@ class _HomePageState extends State<HomePage> {
                   icon,
                   size: 15,
                   color: highlight
-                      ? const Color(0xFFA5B4FC)
-                      : MidnightPalette.accent,
+                      ? palette.accentSecondaryForeground
+                      : palette.accent,
                 ),
                 const SizedBox(width: 5),
               ],
@@ -1324,10 +1398,10 @@ class _HomePageState extends State<HomePage> {
                 label,
                 style: TextStyle(
                   fontSize: 12.5,
-                  fontWeight: FontWeight.w500,
+                  fontWeight: highlight ? FontWeight.w600 : FontWeight.w500,
                   color: highlight
-                      ? const Color(0xFFC7D2FE)
-                      : MidnightPalette.textPrimary,
+                      ? palette.accentSecondaryForeground
+                      : palette.textPrimary,
                 ),
               ),
             ],

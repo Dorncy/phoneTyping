@@ -1,6 +1,7 @@
 import 'dart:math';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:phone_typing/core/app_theme.dart';
 import 'package:phone_typing/core/connection_manager.dart';
 import 'package:phone_typing/core/models.dart';
 import 'package:phone_typing/core/storage_service.dart';
@@ -132,6 +133,27 @@ void main() {
 
       expect(regenerated, matches(RegExp(r'^[A-Za-z0-9._:-]{1,64}$')));
       expect(regenerated, isNot('invalid client id with spaces!'));
+    });
+
+    test('defaults to AppThemePreference.light and persists light/dark theme preferences', () async {
+      final storage = await StorageService.create();
+
+      expect(storage.loadThemePreference(), AppThemePreference.light);
+
+      await storage.saveThemePreference(AppThemePreference.dark);
+      expect(storage.loadThemePreference(), AppThemePreference.dark);
+
+      await storage.saveThemePreference(AppThemePreference.light);
+      expect(storage.loadThemePreference(), AppThemePreference.light);
+    });
+
+    test('falls back to AppThemePreference.light when persisted theme value is unknown', () async {
+      SharedPreferences.setMockInitialValues(<String, Object>{
+        'phonetyping_theme_pref_v1': 'unexpected_theme_value',
+      });
+      final storage = await StorageService.create();
+
+      expect(storage.loadThemePreference(), AppThemePreference.light);
     });
   });
 

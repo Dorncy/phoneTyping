@@ -3,6 +3,7 @@ import 'dart:math';
 
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'app_theme.dart';
 import 'models.dart';
 
 /**
@@ -20,6 +21,7 @@ class StorageService {
   static const String _keyCommitMode = 'phonetyping_commit_mode_v1';
   static const String _keyBackgroundEnabled = 'phonetyping_bg_enabled_v1';
   static const String _keyShowShortcutPanel = 'phonetyping_show_shortcut_panel_v1';
+  static const String _keyThemePref = 'phonetyping_theme_pref_v1';
   static const String _keyClientId = 'phonetyping_client_id_v1';
   static const String _keyHistory = 'phonetyping_send_history_v1';
   static const int kMaxHistoryItems = 30;
@@ -154,6 +156,24 @@ class StorageService {
    */
   Future<void> saveShowShortcutPanel(bool value) async {
     await _prefs.setBool(_keyShowShortcutPanel, value);
+  }
+
+  /**
+   * Loads the preferred appearance theme, defaulting to AppThemePreference.light.
+   */
+  AppThemePreference loadThemePreference() {
+    final raw = _prefs.getString(_keyThemePref);
+    if (raw == null) {
+      return AppThemePreference.light;
+    }
+    return AppThemePreference.fromStorage(raw);
+  }
+
+  /**
+   * Persists the preferred appearance theme.
+   */
+  Future<void> saveThemePreference(AppThemePreference preference) async {
+    await _prefs.setString(_keyThemePref, preference.storageValue);
   }
 
   /**

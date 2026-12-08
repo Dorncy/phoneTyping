@@ -1,11 +1,11 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/app_theme.dart';
 import '../../core/connection_manager.dart';
 import '../../core/models.dart';
-import '../../main.dart';
 
 /**
- * Settings screen managing interface preferences, connection policies, and paired PC security actions.
+ * Settings screen managing appearance theme, interface preferences, connection policies, and paired PC security actions.
  */
 class SettingsPage extends StatefulWidget {
   /**
@@ -17,6 +17,8 @@ class SettingsPage extends StatefulWidget {
     required this.backgroundMonitorEnabled,
     required this.textCommitMode,
     required this.showShortcutPanel,
+    this.themePreference = AppThemePreference.light,
+    this.onThemePreferenceChanged,
     required this.onBackgroundMonitorChanged,
     required this.onChannelPreferenceChanged,
     required this.onTextCommitModeChanged,
@@ -28,6 +30,9 @@ class SettingsPage extends StatefulWidget {
   final bool backgroundMonitorEnabled;
   final TextCommitMode textCommitMode;
   final bool showShortcutPanel;
+  final AppThemePreference themePreference;
+  final Future<void> Function(AppThemePreference preference)?
+  onThemePreferenceChanged;
   final Future<void> Function(bool enabled) onBackgroundMonitorChanged;
   final Future<void> Function(ChannelPreference preference)
   onChannelPreferenceChanged;
@@ -43,6 +48,7 @@ class _SettingsPageState extends State<SettingsPage> {
   late bool _backgroundEnabled;
   late TextCommitMode _commitMode;
   late bool _showShortcutPanel;
+  late AppThemePreference _themePreference;
 
   @override
   void initState() {
@@ -50,12 +56,22 @@ class _SettingsPageState extends State<SettingsPage> {
     _backgroundEnabled = widget.backgroundMonitorEnabled;
     _commitMode = widget.textCommitMode;
     _showShortcutPanel = widget.showShortcutPanel;
+    _themePreference = widget.themePreference;
+  }
+
+  @override
+  void didUpdateWidget(covariant SettingsPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.themePreference != widget.themePreference) {
+      _themePreference = widget.themePreference;
+    }
   }
 
   Future<void> _confirmClearPairing() async {
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (context) {
+      builder: (dialogContext) {
+        final palette = AppPalette.of(dialogContext);
         return AlertDialog(
           title: const Text('清除配對資料'),
           content: const Text(
@@ -63,15 +79,15 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
           actions: <Widget>[
             TextButton(
-              onPressed: () => Navigator.of(context).pop(false),
+              onPressed: () => Navigator.of(dialogContext).pop(false),
               child: const Text('取消'),
             ),
             FilledButton(
               style: FilledButton.styleFrom(
-                backgroundColor: MidnightPalette.error,
+                backgroundColor: palette.error,
                 foregroundColor: Colors.white,
               ),
-              onPressed: () => Navigator.of(context).pop(true),
+              onPressed: () => Navigator.of(dialogContext).pop(true),
               child: const Text('確定清除'),
             ),
           ],
@@ -91,6 +107,7 @@ class _SettingsPageState extends State<SettingsPage> {
 
   @override
   Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
     return AnimatedBuilder(
       animation: widget.connectionManager,
       builder: (context, _) {
@@ -98,6 +115,7 @@ class _SettingsPageState extends State<SettingsPage> {
         final pc = snapshot.pairedPc;
 
         return Scaffold(
+          backgroundColor: palette.background,
           appBar: AppBar(
             title: const Text(
               '設定',
@@ -108,17 +126,21 @@ class _SettingsPageState extends State<SettingsPage> {
             child: ListView(
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
               children: <Widget>[
-                _buildSectionHeader('介面與輸入', Icons.tune_rounded),
+                _buildSectionHeader(palette, '外觀與介面', Icons.tune_rounded),
                 const SizedBox(height: 8),
-                _buildInterfaceAndInputCard(),
+                _buildAppearanceAndInterfaceCard(palette),
                 const SizedBox(height: 20),
-                _buildSectionHeader('連線與常駐', Icons.sensors_rounded),
+                _buildSectionHeader(palette, '連線與常駐', Icons.sensors_rounded),
                 const SizedBox(height: 8),
-                _buildConnectionCard(snapshot.channelPreference),
+                _buildConnectionCard(palette, snapshot.channelPreference),
                 const SizedBox(height: 20),
-                _buildSectionHeader('配對電腦與安全', Icons.verified_user_outlined),
+                _buildSectionHeader(
+                  palette,
+                  '配對電腦與安全',
+                  Icons.verified_user_outlined,
+                ),
                 const SizedBox(height: 8),
-                _buildPairedPcSecurityCard(pc, snapshot),
+                _buildPairedPcSecurityCard(palette, pc, snapshot),
               ],
             ),
           ),
@@ -127,17 +149,20 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
-  Widget _buildSectionHeader(String title, IconData icon) {
+  Widget _buildSectionHeader(AppPalette palette, String title, IconData icon) {
+    final headerColor = palette.isDark
+        ? palette.accent
+        : palette.accentSecondary;
     return Row(
       children: <Widget>[
-        Icon(icon, size: 17, color: MidnightPalette.accent),
+        Icon(icon, size: 17, color: headerColor),
         const SizedBox(width: 8),
         Text(
           title,
-          style: const TextStyle(
+          style: TextStyle(
             fontSize: 13.5,
             fontWeight: FontWeight.w600,
-            color: MidnightPalette.accent,
+            color: headerColor,
             letterSpacing: 0.4,
           ),
         ),
@@ -145,13 +170,56 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
-  Widget _buildInterfaceAndInputCard() {
+  Widget _buildAppearanceAndInterfaceCard(AppPalette palette) {
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
+            const Text(
+              '外觀主題',
+              style: TextStyle(fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 10),
+            SizedBox(
+              width: double.infinity,
+              child: SegmentedButton<AppThemePreference>(
+                key: const Key('theme_mode_selector'),
+                showSelectedIcon: false,
+                segments: const <ButtonSegment<AppThemePreference>>[
+                  ButtonSegment<AppThemePreference>(
+                    value: AppThemePreference.light,
+                    icon: Icon(Icons.light_mode_rounded, size: 16),
+                    label: Text(
+                      '淺色（米色）',
+                      maxLines: 1,
+                      softWrap: false,
+                    ),
+                  ),
+                  ButtonSegment<AppThemePreference>(
+                    value: AppThemePreference.dark,
+                    icon: Icon(Icons.dark_mode_rounded, size: 16),
+                    label: Text(
+                      '深色（極光）',
+                      maxLines: 1,
+                      softWrap: false,
+                    ),
+                  ),
+                ],
+                selected: <AppThemePreference>{_themePreference},
+                onSelectionChanged: (selection) async {
+                  if (selection.isNotEmpty) {
+                    final next = selection.first;
+                    setState(() {
+                      _themePreference = next;
+                    });
+                    await widget.onThemePreferenceChanged?.call(next);
+                  }
+                },
+              ),
+            ),
+            const Divider(height: 24),
             SwitchListTile(
               key: const Key('toggle_shortcut_panel'),
               contentPadding: EdgeInsets.zero,
@@ -159,11 +227,11 @@ class _SettingsPageState extends State<SettingsPage> {
                 '顯示控制鍵與快捷鍵',
                 style: TextStyle(fontWeight: FontWeight.w600),
               ),
-              subtitle: const Text(
+              subtitle: Text(
                 '於首頁顯示 Enter、Backspace、剪貼簿直送、Ctrl 組合鍵與方向鍵面板。',
                 style: TextStyle(
                   fontSize: 12.5,
-                  color: MidnightPalette.textMuted,
+                  color: palette.textMuted,
                 ),
               ),
               value: _showShortcutPanel,
@@ -206,10 +274,10 @@ class _SettingsPageState extends State<SettingsPage> {
               ),
             ),
             const SizedBox(height: 8),
-            const Text(
+            Text(
               '一般建議使用「Unicode 直接輸入」，支援中文與 Emoji；長文章或特殊編輯器可切換為「剪貼簿安全備援」。',
               style: TextStyle(
-                color: MidnightPalette.textMuted,
+                color: palette.textMuted,
                 fontSize: 12,
               ),
             ),
@@ -219,7 +287,10 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
-  Widget _buildConnectionCard(ChannelPreference preference) {
+  Widget _buildConnectionCard(
+    AppPalette palette,
+    ChannelPreference preference,
+  ) {
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(16),
@@ -232,11 +303,11 @@ class _SettingsPageState extends State<SettingsPage> {
                 '背景常駐偵測',
                 style: TextStyle(fontWeight: FontWeight.w600),
               ),
-              subtitle: const Text(
+              subtitle: Text(
                 '透過前景服務低干擾通知維持連線偵測，點擊通知可快速返回輸入介面。',
                 style: TextStyle(
                   fontSize: 12.5,
-                  color: MidnightPalette.textMuted,
+                  color: palette.textMuted,
                 ),
               ),
               value: _backgroundEnabled,
@@ -282,24 +353,24 @@ class _SettingsPageState extends State<SettingsPage> {
             Container(
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
-                color: MidnightPalette.surfaceAlt,
+                color: palette.surfaceAlt,
                 borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: MidnightPalette.border),
+                border: Border.all(color: palette.border),
               ),
-              child: const Row(
+              child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
                   Icon(
                     Icons.battery_saver_rounded,
                     size: 18,
-                    color: MidnightPalette.accent,
+                    color: palette.accent,
                   ),
-                  SizedBox(width: 10),
+                  const SizedBox(width: 10),
                   Expanded(
                     child: Text(
                       '電池最佳化建議：若切至背景數分鐘後被系統中斷，請到 Android「設定 → 應用程式 → phoneTyping → 電池」改設為「不受限制」。',
                       style: TextStyle(
-                        color: MidnightPalette.textMuted,
+                        color: palette.textMuted,
                         fontSize: 12.2,
                         height: 1.45,
                       ),
@@ -314,7 +385,11 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
-  Widget _buildPairedPcSecurityCard(PairedPc? pc, ConnectionSnapshot snapshot) {
+  Widget _buildPairedPcSecurityCard(
+    AppPalette palette,
+    PairedPc? pc,
+    ConnectionSnapshot snapshot,
+  ) {
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(16),
@@ -322,19 +397,19 @@ class _SettingsPageState extends State<SettingsPage> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
             if (pc == null)
-              const Row(
+              Row(
                 children: <Widget>[
                   Icon(
                     Icons.desktop_access_disabled_rounded,
                     size: 20,
-                    color: MidnightPalette.textMuted,
+                    color: palette.textMuted,
                   ),
-                  SizedBox(width: 10),
+                  const SizedBox(width: 10),
                   Expanded(
                     child: Text(
                       '尚未配對任何電腦，請返回首頁點擊右上角掃碼圖示完成配對。',
                       style: TextStyle(
-                        color: MidnightPalette.textMuted,
+                        color: palette.textMuted,
                         fontSize: 13,
                       ),
                     ),
@@ -342,28 +417,27 @@ class _SettingsPageState extends State<SettingsPage> {
                 ],
               )
             else ...<Widget>[
-              _infoRow('電腦名稱', pc.pcName),
-              _infoRow('裝置 ID', pc.deviceId),
+              _infoRow(palette, '電腦名稱', pc.pcName),
+              _infoRow(palette, '裝置 ID', pc.deviceId),
               _infoRow(
+                palette,
                 '最新連線 IP',
                 snapshot.activeHost ??
                     pc.lastConnectedIp ??
                     (pc.ips.isNotEmpty ? pc.ips.first : '僅 USB'),
               ),
-              _infoRow('連接埠', '${pc.port}'),
-              _infoRow('憑證指紋（前 12 碼）', pc.shortFingerprint),
+              _infoRow(palette, '連接埠', '${pc.port}'),
+              _infoRow(palette, '憑證指紋（前 12 碼）', pc.shortFingerprint),
               const Divider(height: 24),
               SizedBox(
                 width: double.infinity,
                 child: OutlinedButton.icon(
                   style: OutlinedButton.styleFrom(
-                    foregroundColor: MidnightPalette.error,
+                    foregroundColor: palette.error,
                     side: BorderSide(
-                      color: MidnightPalette.error.withValues(alpha: 0.7),
+                      color: palette.error.withValues(alpha: 0.7),
                     ),
-                    backgroundColor: MidnightPalette.error.withValues(
-                      alpha: 0.08,
-                    ),
+                    backgroundColor: palette.error.withValues(alpha: 0.08),
                     padding: const EdgeInsets.symmetric(vertical: 13),
                   ),
                   onPressed: _confirmClearPairing,
@@ -378,7 +452,7 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
-  Widget _infoRow(String label, String value) {
+  Widget _infoRow(AppPalette palette, String label, String value) {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 5),
       child: Row(
@@ -388,8 +462,8 @@ class _SettingsPageState extends State<SettingsPage> {
             width: 126,
             child: Text(
               label,
-              style: const TextStyle(
-                color: MidnightPalette.textMuted,
+              style: TextStyle(
+                color: palette.textMuted,
                 fontSize: 13,
               ),
             ),
@@ -397,10 +471,10 @@ class _SettingsPageState extends State<SettingsPage> {
           Expanded(
             child: SelectableText(
               value,
-              style: const TextStyle(
+              style: TextStyle(
                 fontFamily: 'monospace',
                 fontSize: 13,
-                color: MidnightPalette.textPrimary,
+                color: palette.textPrimary,
               ),
             ),
           ),

@@ -3,9 +3,9 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 
+import '../../core/app_theme.dart';
 import '../../core/models.dart';
 import '../../core/security.dart';
-import '../../main.dart';
 
 /**
  * Pairing screen offering QR code camera scanning and a manual entry fallback tab.
@@ -233,7 +233,13 @@ class _PairingPageState extends State<PairingPage>
 
   @override
   Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    final selectedTabColor = palette.isDark
+        ? palette.accent
+        : palette.accentSecondary;
+
     return Scaffold(
+      backgroundColor: palette.background,
       appBar: AppBar(
         title: const Text(
           '配對電腦',
@@ -241,10 +247,10 @@ class _PairingPageState extends State<PairingPage>
         ),
         bottom: TabBar(
           controller: _tabController,
-          indicatorColor: MidnightPalette.accent,
-          labelColor: MidnightPalette.accent,
-          unselectedLabelColor: MidnightPalette.textMuted,
-          dividerColor: MidnightPalette.border,
+          indicatorColor: palette.accent,
+          labelColor: selectedTabColor,
+          unselectedLabelColor: palette.textMuted,
+          dividerColor: palette.border,
           tabs: const <Widget>[
             Tab(icon: Icon(Icons.qr_code_scanner_rounded), text: '掃描 QR'),
             Tab(icon: Icon(Icons.edit_note_rounded), text: '手動輸入'),
@@ -254,14 +260,14 @@ class _PairingPageState extends State<PairingPage>
       body: TabBarView(
         controller: _tabController,
         children: <Widget>[
-          _buildScannerTab(context),
-          _buildManualTab(context),
+          _buildScannerTab(context, palette),
+          _buildManualTab(context, palette),
         ],
       ),
     );
   }
 
-  Widget _buildScannerTab(BuildContext context) {
+  Widget _buildScannerTab(BuildContext context, AppPalette palette) {
     return Column(
       children: <Widget>[
         Expanded(
@@ -291,23 +297,35 @@ class _PairingPageState extends State<PairingPage>
                     decoration: BoxDecoration(
                       borderRadius: BorderRadius.circular(24),
                       border: Border.all(
-                        color: MidnightPalette.accent,
+                        color: palette.scannerFrame,
                         width: 2.5,
                       ),
                       boxShadow: <BoxShadow>[
                         BoxShadow(
-                          color: MidnightPalette.accent.withValues(alpha: 0.28),
+                          color: palette.scannerFrame.withValues(alpha: 0.28),
                           blurRadius: 22,
                           spreadRadius: 1,
                         ),
                       ],
                     ),
-                    child: const Stack(
+                    child: Stack(
                       children: <Widget>[
-                        _ScannerCorner(alignment: Alignment.topLeft),
-                        _ScannerCorner(alignment: Alignment.topRight),
-                        _ScannerCorner(alignment: Alignment.bottomLeft),
-                        _ScannerCorner(alignment: Alignment.bottomRight),
+                        _ScannerCorner(
+                          alignment: Alignment.topLeft,
+                          color: palette.scannerFrame,
+                        ),
+                        _ScannerCorner(
+                          alignment: Alignment.topRight,
+                          color: palette.scannerFrame,
+                        ),
+                        _ScannerCorner(
+                          alignment: Alignment.bottomLeft,
+                          color: palette.scannerFrame,
+                        ),
+                        _ScannerCorner(
+                          alignment: Alignment.bottomRight,
+                          color: palette.scannerFrame,
+                        ),
                       ],
                     ),
                   ),
@@ -323,14 +341,12 @@ class _PairingPageState extends State<PairingPage>
                       final torchOn = scannerState.torchState == TorchState.on;
                       return Material(
                         color: torchOn
-                            ? MidnightPalette.accent
-                            : MidnightPalette.surface.withValues(alpha: 0.86),
+                            ? palette.accent
+                            : palette.surface.withValues(alpha: 0.90),
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(24),
                           side: BorderSide(
-                            color: torchOn
-                                ? MidnightPalette.accent
-                                : MidnightPalette.border,
+                            color: torchOn ? palette.accent : palette.border,
                           ),
                         ),
                         child: InkWell(
@@ -350,8 +366,8 @@ class _PairingPageState extends State<PairingPage>
                                       : Icons.flash_off_rounded,
                                   size: 18,
                                   color: torchOn
-                                      ? MidnightPalette.background
-                                      : MidnightPalette.textPrimary,
+                                      ? palette.onAccent
+                                      : palette.textPrimary,
                                 ),
                                 const SizedBox(width: 6),
                                 Text(
@@ -360,8 +376,8 @@ class _PairingPageState extends State<PairingPage>
                                     fontSize: 13,
                                     fontWeight: FontWeight.w600,
                                     color: torchOn
-                                        ? MidnightPalette.background
-                                        : MidnightPalette.textPrimary,
+                                        ? palette.onAccent
+                                        : palette.textPrimary,
                                   ),
                                 ),
                               ],
@@ -378,29 +394,29 @@ class _PairingPageState extends State<PairingPage>
         Container(
           width: double.infinity,
           padding: const EdgeInsets.fromLTRB(18, 16, 18, 22),
-          decoration: const BoxDecoration(
-            color: MidnightPalette.surface,
+          decoration: BoxDecoration(
+            color: palette.surface,
             border: Border(
-              top: BorderSide(color: MidnightPalette.border),
+              top: BorderSide(color: palette.border),
             ),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              const Row(
+              Row(
                 children: <Widget>[
                   Icon(
                     Icons.qr_code_2_rounded,
                     size: 20,
-                    color: MidnightPalette.accent,
+                    color: palette.accent,
                   ),
-                  SizedBox(width: 8),
+                  const SizedBox(width: 8),
                   Expanded(
                     child: Text(
                       '請開啟電腦端系統匣的「配對與設定頁」，將鏡頭對準畫面上的 QR Code。',
                       style: TextStyle(
                         fontSize: 13.5,
-                        color: MidnightPalette.textPrimary,
+                        color: palette.textPrimary,
                       ),
                     ),
                   ),
@@ -412,16 +428,16 @@ class _PairingPageState extends State<PairingPage>
                   width: double.infinity,
                   padding: const EdgeInsets.all(11),
                   decoration: BoxDecoration(
-                    color: MidnightPalette.error.withValues(alpha: 0.14),
+                    color: palette.error.withValues(alpha: 0.12),
                     borderRadius: BorderRadius.circular(10),
                     border: Border.all(
-                      color: MidnightPalette.error.withValues(alpha: 0.7),
+                      color: palette.error.withValues(alpha: 0.65),
                     ),
                   ),
                   child: Text(
                     _scanError!,
-                    style: const TextStyle(
-                      color: Color(0xFFFDA4AF),
+                    style: TextStyle(
+                      color: palette.errorForeground,
                       fontSize: 13,
                     ),
                   ),
@@ -434,7 +450,7 @@ class _PairingPageState extends State<PairingPage>
     );
   }
 
-  Widget _buildManualTab(BuildContext context) {
+  Widget _buildManualTab(BuildContext context, AppPalette palette) {
     return SingleChildScrollView(
       padding: const EdgeInsets.all(16),
       child: Card(
@@ -445,19 +461,19 @@ class _PairingPageState extends State<PairingPage>
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: <Widget>[
-                const Text(
+                Text(
                   '手動輸入配對資訊',
                   style: TextStyle(
                     fontSize: 16,
                     fontWeight: FontWeight.w600,
-                    color: MidnightPalette.textPrimary,
+                    color: palette.textPrimary,
                   ),
                 ),
                 const SizedBox(height: 6),
-                const Text(
+                Text(
                   '切到此分頁時會自動暫停相機以節省電量。請貼上電腦端配對頁顯示的連線資訊。',
                   style: TextStyle(
-                    color: MidnightPalette.textMuted,
+                    color: palette.textMuted,
                     fontSize: 13,
                   ),
                 ),
@@ -554,8 +570,8 @@ class _PairingPageState extends State<PairingPage>
                 const SizedBox(height: 20),
                 FilledButton.icon(
                   style: FilledButton.styleFrom(
-                    backgroundColor: MidnightPalette.accent,
-                    foregroundColor: MidnightPalette.background,
+                    backgroundColor: palette.accent,
+                    foregroundColor: palette.onAccent,
                     padding: const EdgeInsets.symmetric(vertical: 14),
                   ),
                   onPressed: _submitManualForm,
@@ -578,9 +594,13 @@ class _ScannerCorner extends StatelessWidget {
   /**
    * Creates a corner indicator aligned to one corner of the viewfinder box.
    */
-  const _ScannerCorner({required this.alignment});
+  const _ScannerCorner({
+    required this.alignment,
+    required this.color,
+  });
 
   final Alignment alignment;
+  final Color color;
 
   @override
   Widget build(BuildContext context) {
@@ -607,16 +627,16 @@ class _ScannerCorner extends StatelessWidget {
           ),
           border: Border(
             top: isTop
-                ? const BorderSide(color: MidnightPalette.accent, width: 3.5)
+                ? BorderSide(color: color, width: 3.5)
                 : BorderSide.none,
             bottom: !isTop
-                ? const BorderSide(color: MidnightPalette.accent, width: 3.5)
+                ? BorderSide(color: color, width: 3.5)
                 : BorderSide.none,
             left: isLeft
-                ? const BorderSide(color: MidnightPalette.accent, width: 3.5)
+                ? BorderSide(color: color, width: 3.5)
                 : BorderSide.none,
             right: !isLeft
-                ? const BorderSide(color: MidnightPalette.accent, width: 3.5)
+                ? BorderSide(color: color, width: 3.5)
                 : BorderSide.none,
           ),
         ),

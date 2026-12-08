@@ -342,24 +342,103 @@ func (u *LocalUIServer) handleIndex(w http.ResponseWriter, r *http.Request) {
 }
 
 const localUIHTML = `<!DOCTYPE html>
-<html lang="zh-Hant">
+<html lang="zh-Hant" data-theme="light">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>phoneTyping — 電腦端控制台</title>
   <link rel="icon" href="/favicon.ico" />
+  <script>
+    (function() {
+      try {
+        var saved = localStorage.getItem('phoneTyping_theme');
+        document.documentElement.dataset.theme = (saved === 'dark') ? 'dark' : 'light';
+      } catch (_) {
+        document.documentElement.dataset.theme = 'light';
+      }
+    })();
+  </script>
   <style>
-    :root {
+    :root,
+    :root[data-theme="light"] {
+      --bg: #f5f0e6;
+      --bg-glow-1: rgba(181, 101, 52, 0.08);
+      --bg-glow-2: rgba(217, 178, 130, 0.16);
+      --surface: #fdfbf7;
+      --surface-alt: #efe9dc;
+      --hero-bg: linear-gradient(135deg, #fdfbf7, #f8f3e9);
+      --border: #ddd3c0;
+      --text: #2b2620;
+      --heading: #2b2620;
+      --muted: #70665b;
+      --accent: #b56534;
+      --seg-active-bg: linear-gradient(135deg, #c2723f, #9e5327);
+      --seg-active-shadow: rgba(158, 83, 39, 0.24);
+      --code-bg: #fbf8f2;
+      --code-border: #ddd3c0;
+      --code-text: #7d441f;
+      --card-shadow: 0 6px 20px rgba(74, 57, 36, 0.06);
+      --qr-shadow: 0 6px 18px rgba(74, 57, 36, 0.09);
+      --btn-bg: #fdfbf7;
+      --btn-hover-text: #2b2620;
+      --b-green-bg: rgba(43, 122, 84, 0.13);
+      --b-green-text: #2b7a54;
+      --b-green-dot: #2b7a54;
+      --b-blue-bg: rgba(47, 107, 138, 0.13);
+      --b-blue-text: #2f6b8a;
+      --b-blue-dot: #2f6b8a;
+      --b-yellow-bg: rgba(183, 121, 31, 0.15);
+      --b-yellow-text: #975a16;
+      --b-yellow-dot: #b7791f;
+      --danger-bg: rgba(194, 65, 81, 0.10);
+      --danger-border: rgba(194, 65, 81, 0.45);
+      --danger-text: #b83243;
+      --warn-bg: rgba(194, 65, 81, 0.10);
+      --warn-border: rgba(194, 65, 81, 0.50);
+      --warn-text: #9f2535;
+      --toast-bg: #2b2620;
+      --toast-text: #fdfbf7;
+      --red: #c24151;
+      --radius: 14px;
+    }
+    :root[data-theme="dark"] {
       --bg: #0b0f17;
+      --bg-glow-1: rgba(56, 189, 248, 0.12);
+      --bg-glow-2: rgba(99, 102, 241, 0.14);
       --surface: #131a26;
       --surface-alt: #1a2333;
+      --hero-bg: linear-gradient(135deg, rgba(19,26,38,0.96), rgba(26,35,51,0.92));
       --border: #263247;
       --text: #e6edf3;
+      --heading: #ffffff;
       --muted: #94a3b8;
       --accent: #38bdf8;
-      --indigo: #6366f1;
-      --green: #22c55e;
-      --yellow: #f59e0b;
+      --seg-active-bg: linear-gradient(135deg, #0284c7, #4f46e5);
+      --seg-active-shadow: rgba(56, 189, 248, 0.25);
+      --code-bg: #090d14;
+      --code-border: rgba(38, 50, 71, 0.9);
+      --code-text: #7dd3fc;
+      --card-shadow: 0 12px 32px rgba(0, 0, 0, 0.32);
+      --qr-shadow: 0 10px 26px rgba(0, 0, 0, 0.45);
+      --btn-bg: #1a2333;
+      --btn-hover-text: #ffffff;
+      --b-green-bg: rgba(34, 197, 94, 0.15);
+      --b-green-text: #4ade80;
+      --b-green-dot: #22c55e;
+      --b-blue-bg: rgba(56, 189, 248, 0.15);
+      --b-blue-text: #7dd3fc;
+      --b-blue-dot: #38bdf8;
+      --b-yellow-bg: rgba(245, 158, 11, 0.16);
+      --b-yellow-text: #fbbf24;
+      --b-yellow-dot: #f59e0b;
+      --danger-bg: rgba(244, 63, 94, 0.14);
+      --danger-border: rgba(244, 63, 94, 0.55);
+      --danger-text: #fda4af;
+      --warn-bg: rgba(244, 63, 94, 0.14);
+      --warn-border: rgba(244, 63, 94, 0.60);
+      --warn-text: #fda4af;
+      --toast-bg: #1e293b;
+      --toast-text: #ffffff;
       --red: #f43f5e;
       --radius: 14px;
     }
@@ -368,42 +447,57 @@ const localUIHTML = `<!DOCTYPE html>
       margin: 0;
       padding: 28px 18px 56px;
       background:
-        radial-gradient(640px 360px at 14% 0%, rgba(56,189,248,0.12), transparent 60%),
-        radial-gradient(560px 340px at 88% 6%, rgba(99,102,241,0.14), transparent 60%),
+        radial-gradient(640px 360px at 14% 0%, var(--bg-glow-1), transparent 60%),
+        radial-gradient(560px 340px at 88% 6%, var(--bg-glow-2), transparent 60%),
         var(--bg);
       color: var(--text);
       font-family: "Segoe UI", "Microsoft JhengHei", -apple-system, sans-serif;
       line-height: 1.6;
       text-align: left;
+      transition: background-color 0.2s ease, color 0.2s ease;
     }
-    .container { max-width: 920px; margin: 0 auto; }
+    .container { max-width: 940px; margin: 0 auto; }
 
     .hero {
       display: flex;
       justify-content: space-between;
       align-items: center;
       flex-wrap: wrap;
-      gap: 16px;
-      background: linear-gradient(135deg, rgba(19,26,38,0.96), rgba(26,35,51,0.92));
+      gap: 14px;
+      background: var(--hero-bg);
       border: 1px solid var(--border);
       border-radius: var(--radius);
-      padding: 20px 24px;
+      padding: 18px 22px;
       margin-bottom: 18px;
-      box-shadow: 0 12px 32px rgba(0,0,0,0.32);
+      box-shadow: var(--card-shadow);
     }
     .brand { display: flex; align-items: center; gap: 14px; }
     .brand img {
       width: 44px;
       height: 44px;
       border-radius: 11px;
-      box-shadow: 0 4px 16px rgba(56,189,248,0.28);
+      box-shadow: 0 4px 14px rgba(0,0,0,0.18);
     }
-    .brand h1 { margin: 0; font-size: 1.38rem; color: #fff; letter-spacing: 0.2px; }
+    .brand h1 { margin: 0; font-size: 1.38rem; color: var(--heading); letter-spacing: 0.2px; }
     .brand p { margin: 2px 0 0; font-size: 0.86rem; color: var(--muted); }
+    .hero-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+
+    .theme-btn {
+      background: var(--surface-alt);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 8px 13px;
+      font-size: 0.86rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: border-color 0.15s ease, color 0.15s ease;
+    }
+    .theme-btn:hover { border-color: var(--accent); color: var(--heading); }
 
     .segmented {
       display: inline-flex;
-      background: #0b0f17;
+      background: var(--surface-alt);
       border: 1px solid var(--border);
       border-radius: 10px;
       padding: 4px;
@@ -420,20 +514,20 @@ const localUIHTML = `<!DOCTYPE html>
       cursor: pointer;
       transition: all 0.15s ease;
     }
-    .seg-btn:hover { color: #fff; }
+    .seg-btn:hover { color: var(--heading); }
     .seg-btn.active {
-      background: linear-gradient(135deg, #0284c7, #4f46e5);
-      color: #fff;
-      box-shadow: 0 2px 10px rgba(56,189,248,0.25);
+      background: var(--seg-active-bg);
+      color: #fffdf9;
+      box-shadow: 0 2px 10px var(--seg-active-shadow);
     }
 
     .alert-warn {
-      background: rgba(244,63,94,0.14);
-      border: 1px solid rgba(244,63,94,0.6);
+      background: var(--warn-bg);
+      border: 1px solid var(--warn-border);
       border-radius: 10px;
       padding: 12px 16px;
       margin-bottom: 16px;
-      color: #fda4af;
+      color: var(--warn-text);
       display: none;
       font-size: 0.92rem;
     }
@@ -453,13 +547,14 @@ const localUIHTML = `<!DOCTYPE html>
       border-radius: var(--radius);
       padding: 20px 22px;
       margin-bottom: 18px;
+      box-shadow: var(--card-shadow);
     }
     .main-grid .card { margin-bottom: 0; }
 
     h2 {
       margin: 0 0 14px;
       font-size: 1.05rem;
-      color: #fff;
+      color: var(--heading);
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -472,7 +567,8 @@ const localUIHTML = `<!DOCTYPE html>
       background: #ffffff;
       padding: 12px;
       border-radius: 14px;
-      box-shadow: 0 10px 26px rgba(0,0,0,0.45);
+      border: 1px solid var(--border);
+      box-shadow: var(--qr-shadow);
       margin-bottom: 12px;
     }
     .qr-frame img { display: block; width: 236px; height: 236px; }
@@ -503,7 +599,7 @@ const localUIHTML = `<!DOCTYPE html>
       padding: 12px 14px;
     }
     .stat-label { color: var(--muted); font-size: 0.8rem; margin-bottom: 6px; display: block; }
-    .stat-val { font-size: 0.94rem; font-weight: 600; color: #fff; }
+    .stat-val { font-size: 0.94rem; font-weight: 600; color: var(--heading); }
 
     .kv-list { display: flex; flex-direction: column; gap: 10px; }
     .kv-row {
@@ -521,19 +617,19 @@ const localUIHTML = `<!DOCTYPE html>
     .label { color: var(--muted); font-size: 0.8rem; }
 
     code {
-      background: #090d14;
-      border: 1px solid rgba(38,50,71,0.9);
+      background: var(--code-bg);
+      border: 1px solid var(--code-border);
       border-radius: 6px;
       padding: 2px 7px;
       font-family: "Cascadia Code", Consolas, monospace;
       font-size: 0.84rem;
-      color: #7dd3fc;
+      color: var(--code-text);
       word-break: break-all;
       display: inline-block;
     }
 
     .btn {
-      background: var(--surface-alt);
+      background: var(--btn-bg);
       color: var(--text);
       border: 1px solid var(--border);
       border-radius: 8px;
@@ -543,14 +639,14 @@ const localUIHTML = `<!DOCTYPE html>
       font-weight: 600;
       transition: border-color 0.15s ease, background 0.15s ease;
     }
-    .btn:hover { border-color: var(--accent); color: #fff; }
+    .btn:hover { border-color: var(--accent); color: var(--btn-hover-text); }
     .btn-sm { padding: 4px 9px; font-size: 0.78rem; }
     .btn-danger {
-      background: rgba(244,63,94,0.14);
-      border-color: rgba(244,63,94,0.55);
-      color: #fda4af;
+      background: var(--danger-bg);
+      border-color: var(--danger-border);
+      color: var(--danger-text);
     }
-    .btn-danger:hover { border-color: var(--red); color: #fff; }
+    .btn-danger:hover { border-color: var(--red); color: var(--red); }
 
     .badge {
       display: inline-flex;
@@ -563,12 +659,12 @@ const localUIHTML = `<!DOCTYPE html>
       margin: 2px 6px 2px 0;
     }
     .dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
-    .b-green { background: rgba(34,197,94,0.15); color: #4ade80; }
-    .b-green .dot { background: #22c55e; }
-    .b-blue { background: rgba(56,189,248,0.15); color: #7dd3fc; }
-    .b-blue .dot { background: #38bdf8; }
-    .b-yellow { background: rgba(245,158,11,0.16); color: #fbbf24; }
-    .b-yellow .dot { background: #f59e0b; }
+    .b-green { background: var(--b-green-bg); color: var(--b-green-text); }
+    .b-green .dot { background: var(--b-green-dot); }
+    .b-blue { background: var(--b-blue-bg); color: var(--b-blue-text); }
+    .b-blue .dot { background: var(--b-blue-dot); }
+    .b-yellow { background: var(--b-yellow-bg); color: var(--b-yellow-text); }
+    .b-yellow .dot { background: var(--b-yellow-dot); }
 
     table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
     th, td { border-bottom: 1px solid var(--border); padding: 10px 8px; text-align: left; }
@@ -580,11 +676,12 @@ const localUIHTML = `<!DOCTYPE html>
       border: 1px solid var(--border);
       border-radius: var(--radius);
       padding: 14px 20px;
+      box-shadow: var(--card-shadow);
     }
     summary {
       cursor: pointer;
       font-weight: 600;
-      color: var(--text);
+      color: var(--heading);
       font-size: 0.94rem;
       user-select: none;
     }
@@ -594,13 +691,13 @@ const localUIHTML = `<!DOCTYPE html>
       position: fixed;
       bottom: 22px;
       right: 22px;
-      background: #1e293b;
+      background: var(--toast-bg);
       border: 1px solid var(--accent);
-      color: #fff;
+      color: var(--toast-text);
       padding: 9px 15px;
       border-radius: 10px;
       font-size: 0.86rem;
-      box-shadow: 0 8px 24px rgba(0,0,0,0.45);
+      box-shadow: 0 8px 24px rgba(0,0,0,0.28);
       opacity: 0;
       pointer-events: none;
       transition: opacity 0.2s ease;
@@ -618,9 +715,12 @@ const localUIHTML = `<!DOCTYPE html>
           <p id="subTitle">僅限本機 127.0.0.1 存取・安全 WSS 指紋釘選服務</p>
         </div>
       </div>
-      <div class="segmented" role="group" aria-label="連線模式">
-        <button id="btnDual" class="seg-btn">USB + Wi-Fi 雙通道</button>
-        <button id="btnUSBOnly" class="seg-btn">僅 USB 有線</button>
+      <div class="hero-controls">
+        <button id="btnTheme" class="theme-btn" type="button" title="切換淺色（米色）與深色模式">切換深色模式</button>
+        <div class="segmented" role="group" aria-label="連線模式">
+          <button id="btnDual" class="seg-btn">USB + Wi-Fi 雙通道</button>
+          <button id="btnUSBOnly" class="seg-btn">僅 USB 有線</button>
+        </div>
       </div>
     </header>
 
@@ -914,6 +1014,24 @@ const localUIHTML = `<!DOCTYPE html>
       }
     }
 
+    function syncThemeButton() {
+      const btn = document.getElementById('btnTheme');
+      const isDark = document.documentElement.dataset.theme === 'dark';
+      btn.textContent = isDark ? '☀ 淺色（米色）' : '🌙 切換深色';
+    }
+
+    function toggleTheme() {
+      const isDark = document.documentElement.dataset.theme === 'dark';
+      const next = isDark ? 'light' : 'dark';
+      document.documentElement.dataset.theme = next;
+      try {
+        localStorage.setItem('phoneTyping_theme', next);
+      } catch (_) {}
+      syncThemeButton();
+      showToast(next === 'dark' ? '已切換為深色模式' : '已切換為暖米淺色模式');
+    }
+
+    document.getElementById('btnTheme').addEventListener('click', toggleTheme);
     document.getElementById('btnRotate').addEventListener('click', rotateToken);
     document.getElementById('btnDual').addEventListener('click', () => setMode(false));
     document.getElementById('btnUSBOnly').addEventListener('click', () => setMode(true));
@@ -923,6 +1041,7 @@ const localUIHTML = `<!DOCTYPE html>
     document.getElementById('btnCopyIP').addEventListener('click', () => latestPairing && copyText((latestPairing.ips || []).join(', '), '區域網 IP'));
     document.getElementById('btnCopyFw').addEventListener('click', () => copyText(latestFwCmd, '防火牆指令'));
 
+    syncThemeButton();
     loadStatus();
     setInterval(loadStatus, 3000);
   </script>

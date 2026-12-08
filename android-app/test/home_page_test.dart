@@ -537,5 +537,83 @@ void main() {
         await tester.runAsync(() => manager.disconnect());
       },
     );
+
+    testWidgets(
+      'defaults to Warm Linen light theme, toggles via AppBar button and SettingsPage selector with persistence',
+      (tester) async {
+        final storage = await StorageService.create();
+        final manager = ConnectionManager(
+          clientId: 'android-widget-theme',
+          discoveryService: _NoopDiscovery(),
+        );
+        addTearDown(manager.dispose);
+
+        await tester.pumpWidget(
+          PhoneTypingApp(
+            storageService: storage,
+            connectionManager: manager,
+            backgroundMonitor: BackgroundMonitor(driver: _NoopDriver()),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Defaults to Warm Linen light theme.
+        final initialScaffold = tester.widget<Scaffold>(find.byType(Scaffold));
+        expect(initialScaffold.backgroundColor, AppPalette.light.background);
+        expect(storage.loadThemePreference(), AppThemePreference.light);
+        expect(find.byIcon(Icons.dark_mode_rounded), findsOneWidget);
+
+        // Tap AppBar quick toggle button -> immediately switches to dark and persists.
+        await tester.tap(find.byKey(const Key('toggle_theme_button')));
+        await tester.pumpAndSettle();
+
+        final darkScaffold = tester.widget<Scaffold>(find.byType(Scaffold));
+        expect(darkScaffold.backgroundColor, AppPalette.dark.background);
+        expect(storage.loadThemePreference(), AppThemePreference.dark);
+        expect(find.byIcon(Icons.light_mode_rounded), findsOneWidget);
+
+        // Open SettingsPage and verify theme_mode_selector switches back to light immediately.
+        await tester.tap(find.byKey(const Key('open_settings_button')));
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('theme_mode_selector')), findsOneWidget);
+        expect(
+          tester.widget<Scaffold>(find.byType(Scaffold)).backgroundColor,
+          AppPalette.dark.background,
+        );
+
+        await tester.tap(find.text('淺色（米色）'));
+        await tester.pumpAndSettle();
+
+        expect(
+          tester.widget<Scaffold>(find.byType(Scaffold)).backgroundColor,
+          AppPalette.light.background,
+        );
+        expect(storage.loadThemePreference(), AppThemePreference.light);
+
+        // Switch to dark via SettingsPage selector and verify immediate update.
+        await tester.tap(find.text('深色（極光）'));
+        await tester.pumpAndSettle();
+
+        expect(
+          tester.widget<Scaffold>(find.byType(Scaffold)).backgroundColor,
+          AppPalette.dark.background,
+        );
+        expect(storage.loadThemePreference(), AppThemePreference.dark);
+
+        // Switch back to light, return to HomePage, and confirm HomePage reflects light theme.
+        await tester.tap(find.text('淺色（米色）'));
+        await tester.pumpAndSettle();
+
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+
+        expect(
+          tester.widget<Scaffold>(find.byType(Scaffold)).backgroundColor,
+          AppPalette.light.background,
+        );
+        expect(storage.loadThemePreference(), AppThemePreference.light);
+      },
+    );
   });
 }

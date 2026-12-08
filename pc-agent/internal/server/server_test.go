@@ -9,6 +9,7 @@ import (
 	"math/rand"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -231,5 +232,17 @@ func TestLocalUIServerStatusQRAndSecurityGuards(t *testing.T) {
 	logoBytes := recLogo.Body.Bytes()
 	if recLogo.Code != http.StatusOK || len(logoBytes) < 8 || string(logoBytes[:4]) != "\x89PNG" {
 		t.Fatalf("expected valid PNG from /assets/logo.png, code=%d len=%d", recLogo.Code, len(logoBytes))
+	}
+
+	// 6. Console HTML defaults to warm beige light theme and includes theme toggle button.
+	reqIdx := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:17892/", nil)
+	recIdx := httptest.NewRecorder()
+	handler.ServeHTTP(recIdx, reqIdx)
+	if recIdx.Code != http.StatusOK {
+		t.Fatalf("expected 200 on /, got %d", recIdx.Code)
+	}
+	html := recIdx.Body.String()
+	if !strings.Contains(html, `<html lang="zh-Hant" data-theme="light">`) || !strings.Contains(html, `id="btnTheme"`) || !strings.Contains(html, `#f5f0e6`) {
+		t.Fatal("expected index HTML to default to warm beige light theme with theme toggle")
 	}
 }
