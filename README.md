@@ -11,7 +11,7 @@
 - **雙端背景常駐偵測**：
   - PC 端常駐 Windows 系統匣，背景自動偵測 USB 裝置插拔並建立 `adb reverse` 埠轉發，同時監聽區域網探索封包。
   - Android 端透過前景服務（Foreground Service）常駐低干擾通知，維持背景偵測與一鍵開啟輸入介面。
-- **彈性輸入體驗**：預設採「**草稿確認送出模式**」（適合中文組字與語音辨識校對），亦可切換為「**即時同步模式**」；完整支援中文、Emoji（UTF-16 代理對）與換行／控制鍵。
+- **彈性輸入體驗**：預設採「**草稿確認送出模式**」（適合中文組字與語音辨識校對），亦可切換為「**即時同步模式**」；首頁維持精簡聚焦輸入，設定頁提供「**顯示控制鍵與快捷鍵**」開關（預設關閉，開啟後提供 Enter／Backspace／常用快捷鍵與可展開的 Tab／Esc／方向鍵），完整支援中文與 Emoji（UTF-16 代理對）。
 - **本機安全隔離**：提供「僅 USB 有線模式」（僅綁定 `127.0.0.1` 並關閉 UDP 探索），本機控制台限定 `127.0.0.1` 存取並具備 Host／CSRF 防護。
 
 ---
@@ -78,12 +78,18 @@ flutter doctor
 
 ### 2. 建置或直接安裝至手機
 
+建議使用 `--split-per-abi` 搭配 R8 壓縮產出瘦身安裝檔（已啟用混淆與資源裁剪）：
+
 ```powershell
 cd android-app
-flutter build apk --release
+flutter build apk --release --split-per-abi
 ```
 
-產出的安裝檔位於 `android-app\build\app\outputs\flutter-apk\app-release.apk`。若手機已以 USB 連接電腦並開啟偵錯，也可直接部署：
+產出的安裝檔位於 `android-app\build\app\outputs\flutter-apk\`，**現代 Android 手機建議安裝 `app-arm64-v8a-release.apk`**（較舊 32 位元裝置則選 `app-armeabi-v7a-release.apk`）。
+
+> 專案 `android-app\android\gradle.properties` 已設定 `org.gradle.daemon=false` 與 `-Xmx3G`，編譯完成後會立即釋放背景 JVM 行程，不再常駐佔用大量記憶體。
+
+若手機已以 USB 連接電腦並開啟偵錯，也可直接部署：
 
 ```powershell
 cd android-app
@@ -96,11 +102,22 @@ flutter run
 2. **掃描配對 QR Code**：
    - 於 PC 端開啟本機配對控制台 `http://127.0.0.1:17892`。
    - 開啟手機端 **phoneTyping** App，點選掃描配對 QR Code，對準控制台上的 QR Code 完成信任配對。
-   - 配對完成後即可依需求切換「草稿確認送出」或「即時同步」開始輸入；若要撤銷裝置，可於 PC 控制台撤銷信任（會同步輪換配對 Token）。
+   - 配對完成後即可依需求切換「草稿確認送出」或「即時同步」開始輸入；若需於首頁使用控制鍵／快捷鍵面板，可至 App「設定」開啟「**顯示控制鍵與快捷鍵**」（預設關閉以保持首頁簡潔）；若要撤銷裝置，可於 PC 控制台撤銷信任（會同步輪換配對 Token）。
 
 ---
 
 ## 開發指令
+
+### 一鍵瘦身建置（PC + Android）
+
+於專案根目錄執行建置腳本，可一次產出精簡版 `pc-agent\bin\phoneTyping.exe`（去除符號表與偵錯資訊）與 `--split-per-abi` 瘦身 Android APK（現代 Android 手機建議安裝 `app-arm64-v8a-release.apk`）：
+
+```powershell
+.\scripts\build-release.ps1
+# 僅建置單邊時可加上 -SkipAndroid 或 -SkipPC
+.\scripts\build-release.ps1 -SkipAndroid
+.\scripts\build-release.ps1 -SkipPC
+```
 
 ### PC 端（Go，`pc-agent\` 目錄）
 
@@ -108,7 +125,7 @@ flutter run
 cd pc-agent
 go test -v ./...
 go vet ./...
-go build -ldflags "-H windowsgui" -o bin\phoneTyping.exe .\cmd\agent
+go build -trimpath -ldflags "-H windowsgui -s -w" -o bin\phoneTyping.exe .\cmd\agent
 ```
 
 ### Android 端（Flutter，`android-app\` 目錄）
@@ -117,8 +134,10 @@ go build -ldflags "-H windowsgui" -o bin\phoneTyping.exe .\cmd\agent
 cd android-app
 flutter analyze
 flutter test
-flutter build apk --release
+flutter build apk --release --split-per-abi
 ```
+
+> `android-app\android\gradle.properties` 已預設 `org.gradle.daemon=false` 與 `-Xmx3G`，編譯結束即自動釋放記憶體。
 
 ### ADB 常用檢查
 

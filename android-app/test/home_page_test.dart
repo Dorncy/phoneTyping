@@ -1,8 +1,8 @@
 import 'dart:async';
 import 'dart:math';
 
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:phone_typing/core/backoff.dart';
 import 'package:phone_typing/core/connection_manager.dart';
 import 'package:phone_typing/core/discovery_service.dart';
@@ -18,6 +18,9 @@ import 'package:shared_preferences/shared_preferences.dart';
  * Minimal recording transport used in HomePage widget tests.
  */
 class WidgetFakeTransport implements TransportClient {
+  /**
+   * Creates a WidgetFakeTransport with optional UIPI failure injection on the next ack.
+   */
   WidgetFakeTransport({this.failNextAckWithUipi = false});
 
   bool failNextAckWithUipi;
@@ -166,7 +169,7 @@ void main() {
     });
 
     testWidgets(
-      'defaults to draft mode, sends text, triggers hotkeys, and switches to live mode',
+      'hides shortcut panel by default, omits send history, sends draft text, and switches to live mode',
       (tester) async {
         final storage = await StorageService.create();
         final transport = WidgetFakeTransport();
@@ -200,11 +203,14 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Default is draft mode with send buttons visible.
-        expect(find.text('草稿確認'), findsOneWidget);
+        // Streamlined default view: shortcut panel and history strip are absent.
+        expect(find.text('草稿'), findsOneWidget);
         expect(find.byKey(const Key('send_text_button')), findsOneWidget);
         expect(find.byKey(const Key('send_enter_button')), findsOneWidget);
-        expect(find.text('USB'), findsOneWidget);
+        expect(find.text('USB 已連線'), findsOneWidget);
+        expect(find.byKey(const Key('shortcut_panel')), findsNothing);
+        expect(find.byKey(const Key('recent_history_strip')), findsNothing);
+        expect(find.text('最近發送'), findsNothing);
 
         // Type draft text and tap Send.
         await tester.enterText(
@@ -221,36 +227,17 @@ void main() {
         expect(textCommits.first.payload['text'], '早安台灣');
         expect(textCommits.first.payload['append_enter'], false);
 
-        // Scroll down to verify the history entry is rendered.
-        await tester.scrollUntilVisible(
-          find.text('早安台灣'),
-          200,
-          scrollable: find.byType(Scrollable).first,
+        // Editor clears after send and no recent history UI is rendered or persisted.
+        final textField = tester.widget<TextField>(
+          find.byKey(const Key('typing_input_field')),
         );
-        expect(find.text('早安台灣'), findsOneWidget);
+        expect(textField.controller?.text, isEmpty);
+        expect(find.byKey(const Key('recent_history_strip')), findsNothing);
+        expect(find.text('最近發送'), findsNothing);
+        expect(storage.loadHistory(), isEmpty);
 
-        // Trigger Ctrl+Z shortcut action chip.
-        await tester.scrollUntilVisible(
-          find.text('復原 Ctrl+Z'),
-          -200,
-          scrollable: find.byType(Scrollable).first,
-        );
-        await tester.tap(find.text('復原 Ctrl+Z'));
-        await tester.pumpAndSettle();
-
-        final keyActions = transport.sent
-            .where((e) => e.type == 'key_action')
-            .toList();
-        expect(keyActions.length, 1);
-        expect(keyActions.first.payload['key'], 'CTRL_Z');
-
-        // Switch to live sync mode and verify immediate dispatch.
-        await tester.scrollUntilVisible(
-          find.text('即時同步'),
-          -200,
-          scrollable: find.byType(Scrollable).first,
-        );
-        await tester.tap(find.text('即時同步'));
+        // Switch to live sync mode, then verify immediate dispatch.
+        await tester.tap(find.text('即時'));
         await tester.pumpAndSettle();
 
         expect(find.byKey(const Key('send_text_button')), findsNothing);
@@ -267,6 +254,122 @@ void main() {
         expect(liveCommits.length, 2);
         expect(liveCommits.last.payload['text'], '即時文字');
         await tester.runAsync(() => manager.disconnect());
+      },
+    );
+
+    testWidgets(
+      'renders shortcut panel when enabled and dispatches Enter, Ctrl+Z, Tab, and Arrow keys',
+      (tester) async {
+        final storage = await StorageService.create();
+        await storage.saveShowShortcutPanel(true);
+
+        final transport = WidgetFakeTransport();
+        final manager = ConnectionManager(
+          clientId: 'android-widget-shortcuts',
+          initialPairedPc: pairedPc,
+          backoffPolicy: BackoffPolicy(jitterRatio: 0.0, random: Random(15)),
+          discoveryService: _NoopDiscovery(),
+          heartbeatInterval: const Duration(minutes: 5),
+          connector: ({
+            required String host,
+            required int port,
+            required String expectedCertSha256,
+            required Duration timeout,
+          }) async => transport,
+        );
+        addTearDown(manager.dispose);
+
+        await tester.runAsync(() => manager.connect());
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildPhoneTypingTheme(),
+            home: HomePage(
+              storageService: storage,
+              connectionManager: manager,
+              backgroundMonitor: BackgroundMonitor(driver: _NoopDriver()),
+              initialShowShortcutPanel: true,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('shortcut_panel')), findsOneWidget);
+
+        await tester.tap(find.byKey(const Key('key_enter')));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('key_ctrl_z')));
+        await tester.pumpAndSettle();
+
+        // Expand extended navigation and function keys group.
+        expect(find.byKey(const Key('key_tab')), findsNothing);
+        await tester.tap(find.byKey(const Key('toggle_extended_keys_button')));
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('key_tab')), findsOneWidget);
+        expect(find.byKey(const Key('key_arrow_up')), findsOneWidget);
+
+        await tester.ensureVisible(find.byKey(const Key('key_tab')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('key_tab')));
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(find.byKey(const Key('key_arrow_up')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('key_arrow_up')));
+        await tester.pumpAndSettle();
+
+        final sentKeys = transport.sent
+            .where((e) => e.type == 'key_action')
+            .map((e) => e.payload['key'])
+            .toList();
+        expect(sentKeys, <String>['ENTER', 'CTRL_Z', 'TAB', 'ARROW_UP']);
+
+        await tester.runAsync(() => manager.disconnect());
+      },
+    );
+
+    testWidgets(
+      'enabling shortcut panel switch in SettingsPage immediately reveals shortcut_panel on HomePage',
+      (tester) async {
+        final storage = await StorageService.create();
+        final manager = ConnectionManager(
+          clientId: 'android-widget-settings-toggle',
+          discoveryService: _NoopDiscovery(),
+        );
+        addTearDown(manager.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildPhoneTypingTheme(),
+            home: HomePage(
+              storageService: storage,
+              connectionManager: manager,
+              backgroundMonitor: BackgroundMonitor(driver: _NoopDriver()),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('shortcut_panel')), findsNothing);
+        expect(storage.loadShowShortcutPanel(), isFalse);
+
+        // Open SettingsPage and toggle the shortcut panel switch on.
+        await tester.tap(find.byKey(const Key('open_settings_button')));
+        await tester.pumpAndSettle();
+
+        final toggleFinder = find.byKey(const Key('toggle_shortcut_panel'));
+        expect(toggleFinder, findsOneWidget);
+        await tester.tap(toggleFinder);
+        await tester.pumpAndSettle();
+
+        expect(storage.loadShowShortcutPanel(), isTrue);
+
+        // Navigate back to HomePage and verify shortcut_panel is immediately rendered.
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('shortcut_panel')), findsOneWidget);
       },
     );
 

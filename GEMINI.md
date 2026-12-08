@@ -106,4 +106,6 @@ adb reverse --list
 - **浮動 IP 與 WSS 校驗**：區域網 DHCP IP 會變動，Android 端 `HttpClient` 不得僅依賴預設主機名／IP SAN 檢核，而應使用自訂 `badCertificateCallback` 嚴格比對憑證 `SHA-256` 指紋是否符合已配對裝置的紀錄。
 - **Android 省電殺後台**：背景維持偵測與 WebSocket 連線必須透過 Android Foreground Service（附帶低干擾常駐通知），避免切出畫面數分鐘即遭系統休眠斷線。
 - **ADB 路徑彈性探測**：PC 端不得硬編碼 `adb` 只在系統 `PATH`，須依序探測：使用者設定路徑 → `PATH` → `%LOCALAPPDATA%\Android\Sdk\platform-tools\adb.exe`。
+- **Windows 跨磁碟機 Kotlin 增量快取錯誤**：專案位於 `F:\` 而 Flutter Pub Cache 位於 `C:\` 時，Kotlin Gradle Plugin 增量快取會報 `Could not close incremental caches`；須於 `android-app\android\gradle.properties` 設定 `kotlin.incremental=false`。
+- **新版 Android CLI (`cmdline-tools/latest`) 與 NDK 自動安裝**：Gradle 呼叫 `sdkmanager.bat` 傳入 `ndk;<ver>` 於 Windows 可能因分號拆分成兩個參數失敗；請直接以 `android.exe sdk install 'ndk;<ver>'` 安裝對應版本 NDK。
 - **Windows Console CP950 相容**：CLI 與腳本輸出禁止使用 `✓`、`⚠` 等非 CP950 符號，改用 `[OK]`、`[WARN]`、`[ERR]`。

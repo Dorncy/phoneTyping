@@ -253,6 +253,36 @@ func main() {
 	})
 
 	go func() {
+		ticker := time.NewTicker(3 * time.Second)
+		defer ticker.Stop()
+		lastTip := ""
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				clients := wssSrv.ActiveClients()
+				var tip string
+				if len(clients) > 0 {
+					ch := "Wi-Fi"
+					if clients[0].Channel == protocol.ChannelUSB {
+						ch = "USB"
+					}
+					tip = fmt.Sprintf("phoneTyping｜已連線 %d 台（%s）", len(clients), ch)
+				} else if ctrl.IsUSBOnlyMode() {
+					tip = "phoneTyping｜待命中（僅 USB 模式）"
+				} else {
+					tip = "phoneTyping｜待命中（USB + Wi-Fi）"
+				}
+				if tip != lastTip {
+					trayIcon.UpdateTooltip(tip)
+					lastTip = tip
+				}
+			}
+		}
+	}()
+
+	go func() {
 		<-sigCh
 		shutdown()
 		trayIcon.Quit()

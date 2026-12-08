@@ -216,4 +216,20 @@ func TestLocalUIServerStatusQRAndSecurityGuards(t *testing.T) {
 	if len(pngBytes) < 8 || string(pngBytes[:4]) != "\x89PNG" {
 		t.Fatalf("expected valid PNG payload from /api/qr.png, len=%d", len(pngBytes))
 	}
+
+	// 5. Embedded brand assets (/favicon.ico and /assets/logo.png) respond cleanly.
+	reqFav := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:17892/favicon.ico", nil)
+	recFav := httptest.NewRecorder()
+	handler.ServeHTTP(recFav, reqFav)
+	if recFav.Code != http.StatusOK || recFav.Body.Len() < 32 {
+		t.Fatalf("expected valid /favicon.ico response, code=%d len=%d", recFav.Code, recFav.Body.Len())
+	}
+
+	reqLogo := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:17892/assets/logo.png", nil)
+	recLogo := httptest.NewRecorder()
+	handler.ServeHTTP(recLogo, reqLogo)
+	logoBytes := recLogo.Body.Bytes()
+	if recLogo.Code != http.StatusOK || len(logoBytes) < 8 || string(logoBytes[:4]) != "\x89PNG" {
+		t.Fatalf("expected valid PNG from /assets/logo.png, code=%d len=%d", recLogo.Code, len(logoBytes))
+	}
 }

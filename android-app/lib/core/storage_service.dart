@@ -19,6 +19,7 @@ class StorageService {
   static const String _keyChannelPref = 'phonetyping_channel_pref_v1';
   static const String _keyCommitMode = 'phonetyping_commit_mode_v1';
   static const String _keyBackgroundEnabled = 'phonetyping_bg_enabled_v1';
+  static const String _keyShowShortcutPanel = 'phonetyping_show_shortcut_panel_v1';
   static const String _keyClientId = 'phonetyping_client_id_v1';
   static const String _keyHistory = 'phonetyping_send_history_v1';
   static const int kMaxHistoryItems = 30;
@@ -139,6 +140,20 @@ class StorageService {
    */
   Future<void> saveBackgroundMonitorEnabled(bool enabled) async {
     await _prefs.setBool(_keyBackgroundEnabled, enabled);
+  }
+
+  /**
+   * Loads whether the home screen shortcut panel is displayed, defaulting to false.
+   */
+  bool loadShowShortcutPanel() {
+    return _prefs.getBool(_keyShowShortcutPanel) ?? false;
+  }
+
+  /**
+   * Persists whether the home screen shortcut panel is displayed.
+   */
+  Future<void> saveShowShortcutPanel(bool value) async {
+    await _prefs.setBool(_keyShowShortcutPanel, value);
   }
 
   /**

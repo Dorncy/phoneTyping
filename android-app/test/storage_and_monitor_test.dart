@@ -70,7 +70,13 @@ void main() {
       expect(storage.loadInputMode(), InputMode.draft);
       expect(storage.loadChannelPreference(), ChannelPreference.auto);
       expect(storage.loadBackgroundMonitorEnabled(), isTrue);
+      expect(storage.loadShowShortcutPanel(), isFalse);
       expect(storage.loadPairedPc(), isNull);
+
+      await storage.saveShowShortcutPanel(true);
+      expect(storage.loadShowShortcutPanel(), isTrue);
+      await storage.saveShowShortcutPanel(false);
+      expect(storage.loadShowShortcutPanel(), isFalse);
 
       final clientId = await storage.getOrCreateClientId(random: Random(7));
       expect(clientId, startsWith('android-'));

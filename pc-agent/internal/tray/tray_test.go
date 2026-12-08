@@ -47,3 +47,27 @@ func TestDispatchMenuCommands(t *testing.T) {
 		t.Fatalf("expected all callbacks invoked, got opened=%v usb=%v adb=%v", opened, toggledUSB, refreshedADB)
 	}
 }
+
+func TestEmbeddedAppICOExtraction(t *testing.T) {
+	entry, err := extractBestICOEntry(embeddedAppICO, 32)
+	if err != nil {
+		t.Fatalf("expected valid embedded app.ico entry, got error: %v", err)
+	}
+	if len(entry) < 32 {
+		t.Fatalf("expected non-trivial icon image payload, got %d bytes", len(entry))
+	}
+	if _, err := extractBestICOEntry([]byte("not-an-ico"), 32); err == nil {
+		t.Fatal("expected error for malformed ICO bytes")
+	}
+	// Construct a well-formed 26-byte cursor container (imgType=2 instead of ICO imgType=1).
+	curBytes := make([]byte, 26)
+	curBytes[2] = 2  // imgType = 2 (CUR, not ICO)
+	curBytes[4] = 1  // count = 1
+	curBytes[6] = 32 // width = 32
+	curBytes[7] = 32 // height = 32
+	curBytes[14] = 4 // bytesInRes = 4
+	curBytes[18] = 22 // imgOffset = 22
+	if _, err := extractBestICOEntry(curBytes, 32); err == nil {
+		t.Fatal("expected error for non-ICO imgType=2 header")
+	}
+}

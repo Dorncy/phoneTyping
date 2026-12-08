@@ -22,6 +22,7 @@ const (
 	wmRButtonUp     = 0x0205
 
 	nimAdd    = 0x00000000
+	nimModify = 0x00000001
 	nimDelete = 0x00000002
 
 	nifMessage = 0x00000001
@@ -194,7 +195,12 @@ func (t *TrayIcon) Run() error {
 		return err
 	}
 
-	hIcon, _, _ := procLoadIconW.Call(0, uintptr(idiApplication))
+	hIcon, customIcon := loadEmbeddedTrayIcon()
+	if !customIcon {
+		hIcon, _, _ = procLoadIconW.Call(0, uintptr(idiApplication))
+	} else {
+		defer procDestroyIcon.Call(hIcon)
+	}
 	var nid notifyIconDataW
 	nid.CbSize = uint32(unsafe.Sizeof(nid))
 	nid.HWnd = hwnd
@@ -202,7 +208,7 @@ func (t *TrayIcon) Run() error {
 	nid.UFlags = nifMessage | nifIcon | nifTip
 	nid.UCallbackMessage = wmAppTray
 	nid.HIcon = hIcon
-	tip, _ := syscall.UTF16FromString("phoneTyping — 手機遠端輸入常駐服務")
+	tip, _ := syscall.UTF16FromString("phoneTyping｜待命中（點擊右鍵開啟設定）")
 	copy(nid.SzTip[:], tip)
 
 	t.mu.Lock()
@@ -213,7 +219,12 @@ func (t *TrayIcon) Run() error {
 	if ret, _, err := procShellNotifyIconW.Call(nimAdd, uintptr(unsafe.Pointer(&nid))); ret == 0 {
 		log.Printf("Shell_NotifyIconW(NIM_ADD) failed: %v", err)
 	}
-	defer procShellNotifyIconW.Call(nimDelete, uintptr(unsafe.Pointer(&nid)))
+	defer func() {
+		t.mu.Lock()
+		t.hwnd = 0
+		t.mu.Unlock()
+		procShellNotifyIconW.Call(nimDelete, uintptr(unsafe.Pointer(&nid)))
+	}()
 
 	log.Printf("windows system tray initialized")
 
@@ -227,6 +238,33 @@ func (t *TrayIcon) Run() error {
 		procDispatchMessageW.Call(uintptr(unsafe.Pointer(&m)))
 	}
 	return nil
+}
+
+/**
+ * UpdateTooltip updates the live hover tooltip text of the Windows system tray icon.
+ */
+func (t *TrayIcon) UpdateTooltip(text string) {
+	t.mu.Lock()
+	if t.hwnd == 0 {
+		t.mu.Unlock()
+		return
+	}
+	nid := t.nid
+	nid.UFlags = nifTip
+	for i := range nid.SzTip {
+		nid.SzTip[i] = 0
+	}
+	if utf16Tip, err := syscall.UTF16FromString(text); err == nil {
+		maxCopy := len(nid.SzTip) - 1
+		if len(utf16Tip) < maxCopy {
+			copy(nid.SzTip[:], utf16Tip)
+		} else {
+			copy(nid.SzTip[:maxCopy], utf16Tip[:maxCopy])
+		}
+	}
+	t.nid.SzTip = nid.SzTip
+	t.mu.Unlock()
+	procShellNotifyIconW.Call(nimModify, uintptr(unsafe.Pointer(&nid)))
 }
 
 /**
