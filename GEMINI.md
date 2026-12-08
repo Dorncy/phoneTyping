@@ -68,7 +68,18 @@ flutter test
 flutter build apk --release
 ```
 
-### 3.4 ADB 常用檢查指令
+### 3.4 一鍵打包腳本（於專案根目錄）
+```powershell
+# 同時打包 PC 端瘦身 .exe 與 Android 瘦身分包 APK（產物集中複製至 dist\）
+powershell -ExecutionPolicy Bypass -File .\scripts\build-release.ps1
+
+# 只打包電腦端 / 只打包手機端 / 打包並透過 USB 自動安裝到手機 / 打包前先跑測試
+powershell -ExecutionPolicy Bypass -File .\scripts\build-release.ps1 -PCOnly
+powershell -ExecutionPolicy Bypass -File .\scripts\build-release.ps1 -AndroidOnly -InstallAndroid
+powershell -ExecutionPolicy Bypass -File .\scripts\build-release.ps1 -RunTests
+```
+
+### 3.5 ADB 常用檢查指令
 ```powershell
 adb devices
 adb reverse tcp:17890 tcp:17890
@@ -105,6 +116,7 @@ adb reverse --list
 - **虛擬網卡過濾**：PC 端列舉區域網 IPv4 位址時，須過濾 Loopback (`127.0.0.0/8`)、APIPA (`169.254.0.0/16`) 以及 WSL、Hyper-V、Docker、VirtualBox、VMware、Tailscale 等常見虛擬介面，並提供手動切換選項。
 - **浮動 IP 與 WSS 校驗**：區域網 DHCP IP 會變動，Android 端 `HttpClient` 不得僅依賴預設主機名／IP SAN 檢核，而應使用自訂 `badCertificateCallback` 嚴格比對憑證 `SHA-256` 指紋是否符合已配對裝置的紀錄。
 - **Android 省電殺後台**：背景維持偵測與 WebSocket 連線必須透過 Android Foreground Service（附帶低干擾常駐通知），避免切出畫面數分鐘即遭系統休眠斷線。
+- **Android 軟鍵盤空輸入框 Backspace 無事件**：即時同步模式下，空 `TextField` 按下鍵盤清除鍵不會改變文字而無法觸發監聽器；須於即時模式空白時自動預載零寬空白哨兵（`\u200B`，游標維持在 offset 1），偵測哨兵被刪除即送出 `BACKSPACE` 並立即重裝哨兵，切回草稿模式時須清除哨兵。
 - **ADB 路徑彈性探測**：PC 端不得硬編碼 `adb` 只在系統 `PATH`，須依序探測：使用者設定路徑 → `PATH` → `%LOCALAPPDATA%\Android\Sdk\platform-tools\adb.exe`。
 - **Windows 跨磁碟機 Kotlin 增量快取錯誤**：專案位於 `F:\` 而 Flutter Pub Cache 位於 `C:\` 時，Kotlin Gradle Plugin 增量快取會報 `Could not close incremental caches`；須於 `android-app\android\gradle.properties` 設定 `kotlin.incremental=false`。
 - **新版 Android CLI (`cmdline-tools/latest`) 與 NDK 自動安裝**：Gradle 呼叫 `sdkmanager.bat` 傳入 `ndk;<ver>` 於 Windows 可能因分號拆分成兩個參數失敗；請直接以 `android.exe sdk install 'ndk;<ver>'` 安裝對應版本 NDK。

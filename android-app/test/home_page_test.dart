@@ -161,6 +161,48 @@ void main() {
       expect(replaced.backspaceCount, 1);
       expect(replaced.insertedText, 'B');
     });
+
+    test(
+      'detects backspace on empty live editor via sentinel deletion and rearms without false positives',
+      () {
+        // Empty armed editor loses sentinel -> must send 1 backspace and rearm.
+        final emptyDel = evaluateLiveInputChange(
+          previousCommitted: '',
+          rawCurrentText: '',
+        );
+        expect(emptyDel.delta.backspaceCount, 1);
+        expect(emptyDel.delta.insertedText, '');
+        expect(emptyDel.shouldRearmSentinel, isTrue);
+
+        // Armed editor with intact sentinel (e.g. cursor tap) -> no-op.
+        final armedIdle = evaluateLiveInputChange(
+          previousCommitted: '',
+          rawCurrentText: kLiveBackspaceSentinel,
+        );
+        expect(armedIdle.delta.isEmpty, isTrue);
+        expect(armedIdle.shouldRearmSentinel, isFalse);
+
+        // Typing with leading sentinel strips sentinel cleanly before sending.
+        final typed = evaluateLiveInputChange(
+          previousCommitted: '',
+          rawCurrentText: '$kLiveBackspaceSentinel' '你好',
+        );
+        expect(typed.delta.backspaceCount, 0);
+        expect(typed.delta.insertedText, '你好');
+        expect(typed.nextCommitted, '你好');
+        expect(typed.shouldRearmSentinel, isFalse);
+
+        // Select-all delete removes exact rune count (not +1) and rearms sentinel.
+        final selectAllDel = evaluateLiveInputChange(
+          previousCommitted: '你好',
+          rawCurrentText: '',
+        );
+        expect(selectAllDel.delta.backspaceCount, 2);
+        expect(selectAllDel.delta.insertedText, '');
+        expect(selectAllDel.nextCommitted, '');
+        expect(selectAllDel.shouldRearmSentinel, isTrue);
+      },
+    );
   });
 
   group('HomePage widget tests', () {
@@ -253,6 +295,44 @@ void main() {
             .toList();
         expect(liveCommits.length, 2);
         expect(liveCommits.last.payload['text'], '即時文字');
+
+        // Clear live editor -> arms invisible sentinel; pressing backspace on empty
+        // editor deletes sentinel, sends BACKSPACE to PC, and rearms for repeated presses.
+        await tester.tap(find.byKey(const Key('clear_input_button')));
+        await tester.pumpAndSettle();
+
+        final liveField = tester.widget<TextField>(
+          find.byKey(const Key('typing_input_field')),
+        );
+        expect(liveField.controller?.text, kLiveBackspaceSentinel);
+
+        // Simulate soft-keyboard Backspace pressed twice on empty live field.
+        liveField.controller!.value = const TextEditingValue(
+          text: '',
+          selection: TextSelection.collapsed(offset: 0),
+        );
+        await tester.pumpAndSettle();
+        expect(liveField.controller?.text, kLiveBackspaceSentinel);
+
+        liveField.controller!.value = const TextEditingValue(
+          text: '',
+          selection: TextSelection.collapsed(offset: 0),
+        );
+        await tester.pumpAndSettle();
+        expect(liveField.controller?.text, kLiveBackspaceSentinel);
+
+        final backspaceActions = transport.sent
+            .where(
+              (e) =>
+                  e.type == 'key_action' && e.payload['key'] == 'BACKSPACE',
+            )
+            .toList();
+        expect(backspaceActions.length, 2);
+
+        // Switching back to Draft mode must strip the invisible sentinel cleanly.
+        await tester.tap(find.text('草稿'));
+        await tester.pumpAndSettle();
+        expect(liveField.controller?.text, isEmpty);
         await tester.runAsync(() => manager.disconnect());
       },
     );

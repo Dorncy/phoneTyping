@@ -16,6 +16,9 @@ config.local.json
 .env
 .env.*
 
+# Release output bundle
+dist/
+
 # Go (pc-agent)
 pc-agent/bin/
 pc-agent/*.exe

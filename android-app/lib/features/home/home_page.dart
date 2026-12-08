@@ -12,6 +12,19 @@ import '../pairing/pairing_page.dart';
 import '../settings/settings_page.dart';
 
 /**
+ * Invisible zero-width space sentinel kept in an empty live-mode editor so Android
+ * soft keyboards always emit a deletion event when Backspace is pressed on empty input.
+ */
+const String kLiveBackspaceSentinel = '\u200B';
+
+/**
+ * Removes live-mode backspace sentinel characters from raw editor text.
+ */
+String stripLiveSentinel(String raw) {
+  return raw.replaceAll(kLiveBackspaceSentinel, '');
+}
+
+/**
  * Computed character diff between previously synchronized text and current editor text.
  */
 class LiveInputDelta {
@@ -30,6 +43,61 @@ class LiveInputDelta {
    * Returns true when neither deletions nor insertions are required.
    */
   bool get isEmpty => backspaceCount == 0 && insertedText.isEmpty;
+}
+
+/**
+ * Result of evaluating a raw live-mode editor change against previously committed text.
+ */
+class LiveInputEvaluation {
+  /**
+   * Creates a LiveInputEvaluation result.
+   */
+  const LiveInputEvaluation({
+    required this.delta,
+    required this.nextCommitted,
+    required this.shouldRearmSentinel,
+  });
+
+  final LiveInputDelta delta;
+  final String nextCommitted;
+  final bool shouldRearmSentinel;
+}
+
+/**
+ * Evaluates a live-mode TextField change, detecting Backspace pressed on an empty field
+ * when the invisible sentinel character is deleted.
+ */
+LiveInputEvaluation evaluateLiveInputChange({
+  required String previousCommitted,
+  required String rawCurrentText,
+}) {
+  final stripped = stripLiveSentinel(rawCurrentText);
+  final delta = computeLiveInputDelta(previousCommitted, stripped);
+
+  if (!delta.isEmpty) {
+    return LiveInputEvaluation(
+      delta: delta,
+      nextCommitted: stripped,
+      shouldRearmSentinel:
+          stripped.isEmpty && rawCurrentText != kLiveBackspaceSentinel,
+    );
+  }
+
+  if (stripped.isEmpty &&
+      previousCommitted.isEmpty &&
+      !rawCurrentText.contains(kLiveBackspaceSentinel)) {
+    return const LiveInputEvaluation(
+      delta: LiveInputDelta(backspaceCount: 1, insertedText: ''),
+      nextCommitted: '',
+      shouldRearmSentinel: true,
+    );
+  }
+
+  return LiveInputEvaluation(
+    delta: delta,
+    nextCommitted: previousCommitted,
+    shouldRearmSentinel: false,
+  );
 }
 
 /**
@@ -103,6 +171,9 @@ class _HomePageState extends State<HomePage> {
     _showShortcutPanel =
         widget.initialShowShortcutPanel ??
         widget.storageService.loadShowShortcutPanel();
+    if (_inputMode == InputMode.live) {
+      _armLiveSentinel();
+    }
     _textController.addListener(_onTextControllerChanged);
     widget.connectionManager.addListener(_onConnectionChanged);
   }
@@ -123,6 +194,15 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
+  void _armLiveSentinel() {
+    _suppressLiveListener = true;
+    _textController.value = const TextEditingValue(
+      text: kLiveBackspaceSentinel,
+      selection: TextSelection.collapsed(offset: 1),
+    );
+    _suppressLiveListener = false;
+  }
+
   void _onTextControllerChanged() {
     if (_suppressLiveListener || _inputMode != InputMode.live) {
       return;
@@ -133,14 +213,28 @@ class _HomePageState extends State<HomePage> {
       return;
     }
 
-    final currentText = value.text;
-    final delta = computeLiveInputDelta(_lastLiveCommittedText, currentText);
-    if (delta.isEmpty) {
+    // Keep cursor placed after the invisible sentinel when tapping an empty live editor
+    // so pressing soft-keyboard Backspace always deletes the sentinel.
+    if (value.text == kLiveBackspaceSentinel &&
+        value.selection.isCollapsed &&
+        value.selection.baseOffset == 0) {
+      _armLiveSentinel();
       return;
     }
-    _lastLiveCommittedText = currentText;
+
+    final evaluation = evaluateLiveInputChange(
+      previousCommitted: _lastLiveCommittedText,
+      rawCurrentText: value.text,
+    );
+    _lastLiveCommittedText = evaluation.nextCommitted;
+    if (evaluation.shouldRearmSentinel) {
+      _armLiveSentinel();
+    }
+    if (evaluation.delta.isEmpty) {
+      return;
+    }
     _liveDispatchChain = _liveDispatchChain
-        .then((_) => _dispatchLiveDelta(delta))
+        .then((_) => _dispatchLiveDelta(evaluation.delta))
         .catchError((Object _) {
           // Keep dispatch chain alive even if an individual send fails.
         });
@@ -185,9 +279,26 @@ class _HomePageState extends State<HomePage> {
     if (_inputMode == next) {
       return;
     }
+    final cleanText = stripLiveSentinel(_textController.text);
     setState(() {
       _inputMode = next;
-      _lastLiveCommittedText = _textController.text;
+      _lastLiveCommittedText = cleanText;
+      _suppressLiveListener = true;
+      if (next == InputMode.live) {
+        final armedText = cleanText.isEmpty
+            ? kLiveBackspaceSentinel
+            : '$kLiveBackspaceSentinel$cleanText';
+        _textController.value = TextEditingValue(
+          text: armedText,
+          selection: TextSelection.collapsed(offset: armedText.length),
+        );
+      } else {
+        _textController.value = TextEditingValue(
+          text: cleanText,
+          selection: TextSelection.collapsed(offset: cleanText.length),
+        );
+      }
+      _suppressLiveListener = false;
     });
     await widget.storageService.saveInputMode(next);
   }
@@ -281,8 +392,15 @@ class _HomePageState extends State<HomePage> {
 
   void _clearEditor() {
     _suppressLiveListener = true;
-    _textController.clear();
     _lastLiveCommittedText = '';
+    if (_inputMode == InputMode.live) {
+      _textController.value = const TextEditingValue(
+        text: kLiveBackspaceSentinel,
+        selection: TextSelection.collapsed(offset: 1),
+      );
+    } else {
+      _textController.clear();
+    }
     _suppressLiveListener = false;
   }
 
@@ -793,24 +911,52 @@ class _HomePageState extends State<HomePage> {
               ],
             ),
             const SizedBox(height: 12),
-            TextField(
-              key: const Key('typing_input_field'),
-              controller: _textController,
-              minLines: 5,
-              maxLines: 10,
-              keyboardType: TextInputType.multiline,
-              textInputAction: TextInputAction.newline,
-              style: const TextStyle(
-                fontSize: 16,
-                height: 1.5,
-                color: MidnightPalette.textPrimary,
-              ),
-              decoration: InputDecoration(
-                contentPadding: const EdgeInsets.all(14),
-                hintText: isDraft
-                    ? '使用注音、手寫或語音輸入，確認後點擊「送出」...'
-                    : '即時同步模式：選字確認後自動輸入至電腦前景視窗...',
-              ),
+            Stack(
+              children: <Widget>[
+                TextField(
+                  key: const Key('typing_input_field'),
+                  controller: _textController,
+                  minLines: 5,
+                  maxLines: 10,
+                  keyboardType: TextInputType.multiline,
+                  textInputAction: TextInputAction.newline,
+                  style: const TextStyle(
+                    fontSize: 16,
+                    height: 1.5,
+                    color: MidnightPalette.textPrimary,
+                  ),
+                  decoration: InputDecoration(
+                    contentPadding: const EdgeInsets.all(14),
+                    hintText: isDraft
+                        ? '使用注音、手寫或語音輸入，確認後點擊「送出」...'
+                        : null,
+                  ),
+                ),
+                if (!isDraft)
+                  Positioned.fill(
+                    child: IgnorePointer(
+                      child: ValueListenableBuilder<TextEditingValue>(
+                        valueListenable: _textController,
+                        builder: (context, value, _) {
+                          if (stripLiveSentinel(value.text).isNotEmpty) {
+                            return const SizedBox.shrink();
+                          }
+                          return const Padding(
+                            padding: EdgeInsets.all(14),
+                            child: Text(
+                              '即時同步模式：選字確認後自動輸入，空白時按鍵盤清除鍵亦可刪除電腦字元...',
+                              style: TextStyle(
+                                fontSize: 16,
+                                height: 1.5,
+                                color: MidnightPalette.textMuted,
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                  ),
+              ],
             ),
             const SizedBox(height: 12),
             if (isDraft)

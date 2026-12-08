@@ -1,29 +1,103 @@
 <#
 .SYNOPSIS
-    Build slimmed release artifacts for phoneTyping (Windows Go pc-agent + Android split-ABI APKs).
+    One-command release packaging script for phoneTyping (Windows Go pc-agent + Android slim split-ABI APKs).
+
+.PARAMETER PCOnly
+    Build only the Windows pc-agent executable.
+
+.PARAMETER AndroidOnly
+    Build only the Android release APKs.
+
+.PARAMETER SkipPC
+    Skip building the Windows pc-agent executable.
+
+.PARAMETER SkipAndroid
+    Skip building the Android release APKs.
+
+.PARAMETER RunTests
+    Run Go vet/tests and Flutter analyze/tests before building.
+
+.PARAMETER InstallAndroid
+    Automatically install the built arm64-v8a APK onto a connected USB ADB device after building.
 #>
 param(
+    [switch]$PCOnly,
+    [switch]$AndroidOnly,
     [switch]$SkipPC,
-    [switch]$SkipAndroid
+    [switch]$SkipAndroid,
+    [switch]$RunTests,
+    [switch]$InstallAndroid
 )
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
+$distDir = Join-Path $root 'dist'
+
+if ($PCOnly -and $AndroidOnly) {
+    throw 'Cannot specify both -PCOnly and -AndroidOnly.'
+}
+if ($PCOnly) {
+    $SkipAndroid = $true
+}
+if ($AndroidOnly) {
+    $SkipPC = $true
+}
+
+function Resolve-ToolPath {
+    param(
+        [string]$CommandName,
+        [string[]]$FallbackPaths
+    )
+    $cmd = Get-Command $CommandName -ErrorAction SilentlyContinue
+    if ($cmd) {
+        return $cmd.Source
+    }
+    foreach ($candidate in $FallbackPaths) {
+        if ($candidate -and (Test-Path $candidate)) {
+            return $candidate
+        }
+    }
+    throw "Required tool '$CommandName' was not found in PATH or fallback locations."
+}
+
+New-Item -ItemType Directory -Force -Path $distDir | Out-Null
 
 if (-not $SkipPC) {
-    Write-Output '[INFO] Building slim Windows pc-agent (CGO_ENABLED=0, stripped symbols)...'
+    $goExe = Resolve-ToolPath -CommandName 'go' -FallbackPaths @(
+        'C:\Program Files\Go\bin\go.exe',
+        'C:\Go\bin\go.exe'
+    )
+    Write-Output "[INFO] Using Go: $goExe"
     Push-Location (Join-Path $root 'pc-agent')
     $prevCgo = $env:CGO_ENABLED
     try {
         $env:CGO_ENABLED = '0'
+        if ($RunTests) {
+            Write-Output '[INFO] Running Go vet and unit tests...'
+            & $goExe vet ./...
+            if ($LASTEXITCODE -ne 0) {
+                throw 'go vet failed'
+            }
+            & $goExe test ./...
+            if ($LASTEXITCODE -ne 0) {
+                throw 'go test failed'
+            }
+            Write-Output '[OK] Go vet and tests passed'
+        }
+
+        Write-Output '[INFO] Building slim Windows pc-agent (CGO_ENABLED=0, stripped symbols)...'
         $outExe = Join-Path $root 'pc-agent\bin\phoneTyping.exe'
-        go build -trimpath -ldflags '-H windowsgui -s -w' -o $outExe .\cmd\agent
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $outExe) | Out-Null
+        & $goExe build -trimpath -ldflags '-H windowsgui -s -w' -o $outExe .\cmd\agent
         if ($LASTEXITCODE -ne 0) {
             throw 'Go build failed'
         }
+        $distExe = Join-Path $distDir 'phoneTyping.exe'
+        Copy-Item -Force $outExe $distExe
         $info = Get-Item $outExe
         $mb = [math]::Round($info.Length / 1MB, 2)
         Write-Output "[OK] Built $outExe ($mb MB)"
+        Write-Output "[OK] Copied to $distExe"
     } finally {
         if ($null -eq $prevCgo) {
             Remove-Item Env:CGO_ENABLED -ErrorAction SilentlyContinue
@@ -35,20 +109,62 @@ if (-not $SkipPC) {
 }
 
 if (-not $SkipAndroid) {
-    Write-Output '[INFO] Building slim Android release APKs (--split-per-abi, R8 minify + shrinkResources)...'
+    $flutterBat = Resolve-ToolPath -CommandName 'flutter' -FallbackPaths @(
+        (Join-Path $env:USERPROFILE 'develop\flutter\bin\flutter.bat'),
+        'C:\src\flutter\bin\flutter.bat',
+        'C:\flutter\bin\flutter.bat'
+    )
+    Write-Output "[INFO] Using Flutter: $flutterBat"
     Push-Location (Join-Path $root 'android-app')
     try {
-        flutter build apk --release --split-per-abi
+        if ($RunTests) {
+            Write-Output '[INFO] Running Flutter analyze and tests...'
+            & $flutterBat analyze
+            if ($LASTEXITCODE -ne 0) {
+                throw 'flutter analyze failed'
+            }
+            & $flutterBat test
+            if ($LASTEXITCODE -ne 0) {
+                throw 'flutter test failed'
+            }
+            Write-Output '[OK] Flutter analyze and tests passed'
+        }
+
+        Write-Output '[INFO] Building slim Android release APKs (--split-per-abi, R8 minify + shrinkResources)...'
+        & $flutterBat build apk --release --split-per-abi
         if ($LASTEXITCODE -ne 0) {
             throw 'Flutter APK build failed'
         }
+
         $apkDir = Join-Path $root 'android-app\build\app\outputs\flutter-apk'
         Get-ChildItem $apkDir -Filter 'app-*-release.apk' | Sort-Object Name | ForEach-Object {
             $mb = [math]::Round($_.Length / 1MB, 2)
             Write-Output "[OK] Built $($_.Name) ($mb MB)"
         }
-        Write-Output '[TIP] Most modern Android phones use app-arm64-v8a-release.apk'
+
+        $arm64Apk = Join-Path $apkDir 'app-arm64-v8a-release.apk'
+        if (Test-Path $arm64Apk) {
+            $distApk = Join-Path $distDir 'phoneTyping-android-arm64.apk'
+            Copy-Item -Force $arm64Apk $distApk
+            Write-Output "[OK] Copied arm64 APK to $distApk"
+        }
+
+        if ($InstallAndroid) {
+            $adbExe = Resolve-ToolPath -CommandName 'adb' -FallbackPaths @(
+                (Join-Path $env:LOCALAPPDATA 'Android\Sdk\platform-tools\adb.exe')
+            )
+            Write-Output "[INFO] Installing $arm64Apk via $adbExe..."
+            & $adbExe install -r $arm64Apk
+            if ($LASTEXITCODE -ne 0) {
+                throw 'adb install failed'
+            }
+            Write-Output '[OK] Installed latest APK to connected Android device'
+        } else {
+            Write-Output '[TIP] Run with -InstallAndroid to push app-arm64-v8a-release.apk to a USB-connected phone automatically'
+        }
     } finally {
         Pop-Location
     }
 }
+
+Write-Output "[OK] Packaging complete. Output directory: $distDir"
