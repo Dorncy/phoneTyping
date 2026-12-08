@@ -7,12 +7,16 @@
 ## 專案特色
 
 - **雙通道高穩定連線**：同時支援 **USB 有線直連（`adb reverse`）** 與 **區域網 Wi-Fi（WSS）**，斷線自動重連並可切換偏好通道。
-- **浮動 IP 相容加密傳輸**：PC 端持久化自簽 ECDSA P-256 憑證，手機端停用系統預設信任根並以 **SHA-256 指紋釘選（Certificate Pinning）** 驗證，搭配區域網 UDP 自動探索，路由器重配 DHCP IP 亦無需重掃配對。
+- **浮動 IP 相容加密傳輸**：PC 端持久化自簽 ECDSA P-256 憑證，手機端停用系統預設信任根並以 **SHA-256 指紋釘選（Certificate Pinning）** 驗證，搭配區域網 UDP `17891` 自動探索，路由器重配 DHCP IP 亦無需重掃配對。
 - **雙端背景常駐偵測**：
   - PC 端常駐 Windows 系統匣，背景自動偵測 USB 裝置插拔並建立 `adb reverse` 埠轉發，同時監聽區域網探索封包。
   - Android 端透過前景服務（Foreground Service）常駐低干擾通知，維持背景偵測與一鍵開啟輸入介面。
-- **彈性輸入體驗**：預設採「**草稿確認送出模式**」（適合中文組字與語音辨識校對），亦可切換為「**即時同步模式**」；首頁維持精簡聚焦輸入，設定頁提供「**顯示控制鍵與快捷鍵**」開關（預設關閉，開啟後提供 Enter／Backspace／常用快捷鍵與可展開的 Tab／Esc／方向鍵），完整支援中文與 Emoji（UTF-16 代理對）。
-- **本機安全隔離**：提供「僅 USB 有線模式」（僅綁定 `127.0.0.1` 並關閉 UDP 探索），本機控制台限定 `127.0.0.1` 存取並具備 Host／CSRF 防護。
+- **彈性且極簡的輸入體驗**：
+  - 預設採「**草稿確認送出模式**」（適合中文組字與語音辨識校對），亦可切換為「**即時同步模式**」（內建零寬空白哨兵機制，空輸入框按下軟鍵盤清除鍵亦可穩定送出電腦端 Backspace）。
+  - 首頁維持極簡聚焦輸入且**不留存發送歷史紀錄**以保護隱私；設定頁提供「**顯示控制鍵與快捷鍵**」開關（預設關閉，開啟後提供 Enter／Backspace／常用快捷鍵與可展開的 Tab／Esc／方向鍵）。
+  - 完整支援中文、換行與超 BMP Emoji（UTF-16 代理對），並附安全剪貼簿備援模式。
+- **暖米淺色與深色雙主題**：電腦端本機控制台與手機端 App 皆預設採用「**暖米紙韻（Warm Linen）淺色**」主題，並支援一鍵即時切換「**深邃極光（Midnight Precision）深色**」主題，搭配雙端專屬品牌圖示。
+- **本機安全隔離**：首包強制 Token 認證、撤銷裝置自動輪換 Token、支援「僅 USB 有線模式」（僅綁定 `127.0.0.1` 並關閉 UDP 探索），本機控制台限定 `127.0.0.1` 存取並具備 Host／CSRF／XSS 防護。
 
 ---
 
@@ -20,7 +24,7 @@
 
 ### 1. 直接啟動執行檔
 
-執行已建置完成的常駐程式：
+執行已建置完成的常駐程式（一鍵打包後亦可直接由 `dist\phoneTyping.exe` 啟動）：
 
 ```powershell
 .\pc-agent\bin\phoneTyping.exe
@@ -44,7 +48,7 @@
 
 於右下角系統匣圖示點右鍵（或左鍵連點直接開控制台），提供以下操作：
 
-- **開啟配對與設定控制台（QR Code）**：開啟本機控制台 `http://127.0.0.1:17892`（檢視連線狀態、掃描配對 QR Code、管理與撤銷已信任裝置、檢視 UIPI 等系統警示）。
+- **開啟配對與設定控制台（QR Code）**：開啟本機控制台 `http://127.0.0.1:17892`（檢視連線狀態、掃描配對 QR Code、切換暖米淺色／深色主題、管理與撤銷已信任裝置、檢視 UIPI 等系統警示）。
 - **僅 USB 有線模式（關閉區域網）**：切換是否關閉區域網監聽與 UDP 探索，僅允許本機 loopback 與 USB `adb reverse`。
 - **立即重新偵測 USB（ADB）**：手動觸發重新掃描已連線的 Android 裝置並建立埠轉發。
 - **開機自動啟動**：切換 Windows 登入自動啟動。
@@ -66,7 +70,7 @@
 
 ### 1. 環境前置檢查（首次建置）
 
-建置 Android APK 前，請確認已安裝 Android SDK `cmdline-tools` 並完成授權同意：
+建置 Android APK 前，請確認已安裝 Android SDK（預設位於 `%LOCALAPPDATA%\Android\Sdk`）的 `cmdline-tools` 並完成授權同意：
 
 1. 於 Android Studio 的 **SDK Manager → SDK Tools** 勾選安裝 **Android SDK Command-line Tools (latest)**。
 2. 於終端機同意授權並確認環境狀態：
@@ -89,11 +93,10 @@ flutter build apk --release --split-per-abi
 
 > 專案 `android-app\android\gradle.properties` 已設定 `org.gradle.daemon=false` 與 `-Xmx3G`，編譯完成後會立即釋放背景 JVM 行程，不再常駐佔用大量記憶體。
 
-若手機已以 USB 連接電腦並開啟偵錯，也可直接部署：
+若手機已以 USB 連接電腦並開啟偵錯，也可直接部署或透過一鍵腳本自動安裝：
 
 ```powershell
-cd android-app
-flutter run
+powershell -ExecutionPolicy Bypass -File .\scripts\build-release.ps1 -AndroidOnly -InstallAndroid
 ```
 
 ### 3. 開啟 USB 偵錯與掃碼配對
@@ -101,8 +104,9 @@ flutter run
 1. **開啟 USB 偵錯（使用 USB 通道時）**：於手機「設定 → 關於手機」連點「版本號碼」開啟開發人員選項，進入「開發人員選項」開啟 **USB 偵錯**，接上電腦後於手機跳出的「允許 USB 偵錯」視窗點選永遠允許。
 2. **掃描配對 QR Code**：
    - 於 PC 端開啟本機配對控制台 `http://127.0.0.1:17892`。
-   - 開啟手機端 **phoneTyping** App，點選掃描配對 QR Code，對準控制台上的 QR Code 完成信任配對。
-   - 配對完成後即可依需求切換「草稿確認送出」或「即時同步」開始輸入；若需於首頁使用控制鍵／快捷鍵面板，可至 App「設定」開啟「**顯示控制鍵與快捷鍵**」（預設關閉以保持首頁簡潔）；若要撤銷裝置，可於 PC 控制台撤銷信任（會同步輪換配對 Token）。
+   - 開啟手機端 **phoneTyping** App，點選掃描配對 QR Code，對準控制台上的 QR Code 完成信任配對（亦可切換至手動輸入分頁填寫連線資訊）。
+   - 配對完成後即可依需求切換「草稿確認送出」或「即時同步」開始輸入；若需於首頁使用控制鍵／快捷鍵面板，可至 App「設定」開啟「**顯示控制鍵與快捷鍵**」（預設關閉以保持首頁簡潔）；亦可於設定頁隨時切換「暖米淺色／深色」外觀主題。
+   - 若要撤銷裝置，可於 PC 控制台撤銷信任（會同步輪換配對 Token）。
 
 ---
 
@@ -110,13 +114,21 @@ flutter run
 
 ### 一鍵瘦身建置（PC + Android）
 
-於專案根目錄執行建置腳本，可一次產出精簡版 `pc-agent\bin\phoneTyping.exe`（去除符號表與偵錯資訊）與 `--split-per-abi` 瘦身 Android APK（現代 Android 手機建議安裝 `app-arm64-v8a-release.apk`）：
+於專案根目錄執行建置腳本，可一次產出精簡版 `phoneTyping.exe`（去除符號表與偵錯資訊）與 `--split-per-abi` 瘦身 Android APK，並自動將成品集中複製至 `dist\`（`dist\phoneTyping.exe` 與 `dist\phoneTyping-android-arm64.apk`）：
 
 ```powershell
-.\scripts\build-release.ps1
-# 僅建置單邊時可加上 -SkipAndroid 或 -SkipPC
-.\scripts\build-release.ps1 -SkipAndroid
-.\scripts\build-release.ps1 -SkipPC
+# 同時打包 PC 端與 Android 端
+powershell -ExecutionPolicy Bypass -File .\scripts\build-release.ps1
+
+# 僅打包 PC 端 / 僅打包 Android 端
+powershell -ExecutionPolicy Bypass -File .\scripts\build-release.ps1 -PCOnly
+powershell -ExecutionPolicy Bypass -File .\scripts\build-release.ps1 -AndroidOnly
+
+# 打包 Android 並透過 USB 自動安裝到已連線手機
+powershell -ExecutionPolicy Bypass -File .\scripts\build-release.ps1 -AndroidOnly -InstallAndroid
+
+# 打包前先執行 Go vet/test 與 Flutter analyze/test
+powershell -ExecutionPolicy Bypass -File .\scripts\build-release.ps1 -RunTests
 ```
 
 ### PC 端（Go，`pc-agent\` 目錄）
@@ -137,8 +149,6 @@ flutter test
 flutter build apk --release --split-per-abi
 ```
 
-> `android-app\android\gradle.properties` 已預設 `org.gradle.daemon=false` 與 `-Xmx3G`，編譯結束即自動釋放記憶體。
-
 ### ADB 常用檢查
 
 ```powershell
@@ -146,6 +156,13 @@ adb devices
 adb reverse tcp:17890 tcp:17890
 adb reverse --list
 ```
+
+---
+
+## 版本紀錄與文件
+
+- [CHANGELOG.md](CHANGELOG.md)：完整版本更新日誌與後續規劃。
+- [docs/v1.0.0.md](docs/v1.0.0.md)：`v1.0.0` 第一版完整架構、功能、安全設計與實測數據快照文件。
 
 ---
 
