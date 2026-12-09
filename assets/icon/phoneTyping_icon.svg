@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="1024" height="1024">
+  <defs>
+    <linearGradient id="bg" x1="12%" y1="8%" x2="88%" y2="92%">
+      <stop offset="0%" stop-color="#C4703D"/>
+      <stop offset="100%" stop-color="#8A431B"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="75%" cy="22%" r="65%">
+      <stop offset="0%" stop-color="#FDE68A" stop-opacity="0.26"/>
+      <stop offset="100%" stop-color="#FDE68A" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FDE68A"/>
+      <stop offset="100%" stop-color="#F5B971"/>
+    </linearGradient>
+    <clipPath id="squircle">
+      <rect x="0" y="0" width="128" height="128" rx="28"/>
+    </clipPath>
+  </defs>
+  <g clip-path="url(#squircle)">
+    <rect width="128" height="128" fill="url(#bg)"/>
+    <rect width="128" height="128" fill="url(#glow)"/>
+    <!-- Back warm-gold projected layer -->
+    <rect x="24" y="40" width="64" height="64" rx="18" fill="url(#accent)"/>
+    <!-- Front warm-ivory writing layer -->
+    <rect x="40" y="24" width="64" height="64" rx="18" fill="#FFFDF8"/>
+    <!-- Minimalist angled writing nib optically centered in front layer (72, 56) -->
+    <g transform="translate(6.8, -6.2) rotate(40 64 64)">
+      <path d="M 64 38 C 72 50 80 56 80 65 C 80 71 76 76 72 80 H 56 C 52 76 48 71 48 65 C 48 56 56 50 64 38 Z" fill="#964A1F"/>
+      <line x1="64" y1="39" x2="64" y2="62" stroke="#FFFDF8" stroke-width="4" stroke-linecap="round"/>
+      <circle cx="64" cy="63" r="4.5" fill="url(#accent)"/>
+    </g>
+    <!-- Subtle glass rim highlight -->
+    <rect x="1" y="1" width="126" height="126" rx="27" fill="none" stroke="rgba(255,253,248,0.22)" stroke-width="2"/>
+  </g>
+</svg>

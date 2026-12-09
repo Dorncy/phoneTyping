@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <group
+        android:translateX="18"
+        android:translateY="18"
+        android:scaleX="0.5625"
+        android:scaleY="0.5625">
+
+        <!-- Back projected tile (exact visible crescent outside front tile so nib cutout stays 100% transparent) -->
+        <path
+            android:fillColor="#73FFFFFF"
+            android:pathData="M 40,40.11 V 70 A 18,18 0 0,0 58,88 H 87.89 A 18,18 0 0,1 70,104 H 42 A 18,18 0 0,1 24,86 V 58 A 18,18 0 0,1 40,40.11 Z" />
+
+        <!-- Front tile with genuine transparent nib cutout + breather dot (evenOdd) -->
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:fillType="evenOdd"
+            android:pathData="M 58,24 H 86 A 18,18 0 0,1 104,42 V 70 A 18,18 0 0,1 86,88 H 58 A 18,18 0 0,1 40,70 V 42 A 18,18 0 0,1 58,24 Z M 87.51,37.88 C 85.93,52.22 88.20,61.96 82.41,68.85 C 78.56,73.45 72.28,74.71 66.64,75.20 L 54.39,64.91 C 53.89,59.28 54.04,52.88 57.90,48.28 C 63.69,41.39 73.67,41.93 87.51,37.88 Z M 71.44,52.53 A 4.5,4.5 0 1,0 71.44,61.53 A 4.5,4.5 0 1,0 71.44,52.53 Z" />
+    </group>
+</vector>
