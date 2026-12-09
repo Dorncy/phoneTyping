@@ -87,6 +87,8 @@ class ConnectionManager extends ChangeNotifier {
     this.clientName = 'Android Phone',
     PairedPc? initialPairedPc,
     ChannelPreference initialChannelPreference = ChannelPreference.auto,
+    bool initialAllowReceiveFromPc = false,
+    String? initialLastKnownPcReceiveDir,
     TransportConnector? connector,
     DiscoveryServiceBase? discoveryService,
     BackoffPolicy? backoffPolicy,
@@ -99,8 +101,13 @@ class ConnectionManager extends ChangeNotifier {
     this.pendingRetryInterval = const Duration(seconds: 4),
     this.onPairedPcUpdated,
     this.onAckReceived,
+    this.onPcReceiveDirUpdated,
   }) : _pairedPc = initialPairedPc,
        _channelPreference = initialChannelPreference,
+       _allowReceiveFromPc = initialAllowReceiveFromPc,
+       _lastKnownPcReceiveDir = initialLastKnownPcReceiveDir?.trim().isEmpty == true
+           ? null
+           : initialLastKnownPcReceiveDir?.trim(),
        _connector = connector ?? WssTransportClient.connect,
        _discoveryService = discoveryService ?? const DiscoveryService(),
        _backoffPolicy = backoffPolicy ?? BackoffPolicy(),
@@ -133,14 +140,28 @@ class ConnectionManager extends ChangeNotifier {
    */
   final void Function(AckMessage ack)? onAckReceived;
 
+  /**
+   * Optional callback invoked whenever the PC syncs a non-empty receive_dir path.
+   */
+  final FutureOr<void> Function(String receiveDir)? onPcReceiveDirUpdated;
+
   PairedPc? _pairedPc;
   ChannelPreference _channelPreference;
+  bool _allowReceiveFromPc;
+  TransferPolicySnapshot? _pcTransferPolicy;
+  List<String> _serverCapabilities = const <String>[];
+  String? _lastKnownPcReceiveDir;
   ConnectionStateStatus _status = ConnectionStateStatus.unpaired;
   ConnectionChannel? _activeChannel;
   String? _activeHost;
   int? _rttMs;
   String? _lastErrorCode;
   String? _lastErrorDetail;
+
+  final StreamController<TransferOffer> _transferOfferController =
+      StreamController<TransferOffer>.broadcast(sync: true);
+  final StreamController<TransferStatusUpdate> _transferStatusController =
+      StreamController<TransferStatusUpdate>.broadcast(sync: true);
 
   TransportClient? _transport;
   StreamSubscription<ProtocolEnvelope>? _messageSub;
@@ -183,6 +204,56 @@ class ConnectionManager extends ChangeNotifier {
       List<String>.unmodifiable(_pendingQueue.keys);
 
   /**
+   * Returns whether this phone currently permits receiving files from the paired PC.
+   */
+  bool get allowReceiveFromPc => _allowReceiveFromPc;
+
+  /**
+   * Returns the latest live transfer policy synchronized from the connected PC, or null if offline.
+   */
+  TransferPolicySnapshot? get pcTransferPolicy => _pcTransferPolicy;
+
+  /**
+   * Returns the server capability strings advertised in the latest auth_ok payload.
+   */
+  List<String> get serverCapabilities => _serverCapabilities;
+
+  /**
+   * Returns the most recent PC receive directory synced while connected, persisted across offline periods.
+   */
+  String? get lastKnownPcReceiveDir => _lastKnownPcReceiveDir;
+
+  /**
+   * Returns the live synced PC receive directory when currently connected, or null when offline.
+   */
+  String? get syncedPcReceiveDir {
+    final liveDir = _pcTransferPolicy?.receiveDir.trim();
+    if (_status == ConnectionStateStatus.connected &&
+        liveDir != null &&
+        liveDir.isNotEmpty) {
+      return liveDir;
+    }
+    return null;
+  }
+
+  /**
+   * Returns true only when BOTH the phone and the connected PC have enabled PC-to-Phone transfer.
+   */
+  bool get isBidirectionalTransferActive =>
+      _allowReceiveFromPc && (_pcTransferPolicy?.pcToPhone ?? false);
+
+  /**
+   * Broadcast stream of incoming PC-to-Phone transfer offers.
+   */
+  Stream<TransferOffer> get transferOffers => _transferOfferController.stream;
+
+  /**
+   * Broadcast stream of incoming transfer status updates from the PC agent.
+   */
+  Stream<TransferStatusUpdate> get transferStatuses =>
+      _transferStatusController.stream;
+
+  /**
    * Updates the paired PC record, invalidating any in-flight connection attempt, and optionally connects.
    */
   Future<void> setPairedPc(PairedPc? pc, {bool autoConnect = true}) async {
@@ -197,6 +268,9 @@ class ConnectionManager extends ChangeNotifier {
 
     if (pc == null) {
       _pendingQueue.clear();
+      _pcTransferPolicy = null;
+      _serverCapabilities = const <String>[];
+      _lastKnownPcReceiveDir = null;
       await disconnect(keepUnpairedStatus: true);
       return;
     }
@@ -205,6 +279,8 @@ class ConnectionManager extends ChangeNotifier {
     _activeChannel = null;
     _activeHost = null;
     _rttMs = null;
+    _pcTransferPolicy = null;
+    _serverCapabilities = const <String>[];
     _status = ConnectionStateStatus.disconnected;
     _notifySafe();
     if (autoConnect) {
@@ -323,10 +399,111 @@ class ConnectionManager extends ChangeNotifier {
     _activeChannel = null;
     _activeHost = null;
     _rttMs = null;
+    _pcTransferPolicy = null;
+    _serverCapabilities = const <String>[];
     _status = keepUnpairedStatus || _pairedPc == null
         ? ConnectionStateStatus.unpaired
         : ConnectionStateStatus.disconnected;
     _notifySafe();
+  }
+
+  /**
+   * Updates the phone's PC-to-Phone receive permission and syncs it live over WSS if connected.
+   */
+  Future<void> setAllowReceiveFromPc(bool enabled) async {
+    if (_allowReceiveFromPc != enabled) {
+      _allowReceiveFromPc = enabled;
+      _notifySafe();
+    }
+    await sendTransferPolicySync(allowReceiveFromPc: enabled);
+  }
+
+  /**
+   * Sends a lightweight transfer_policy_sync control frame to the connected PC agent.
+   */
+  Future<void> sendTransferPolicySync({
+    required bool allowReceiveFromPc,
+  }) async {
+    await _sendControlEnvelope(
+      type: 'transfer_policy_sync',
+      payload: <String, dynamic>{
+        'allow_receive_from_pc': allowReceiveFromPc,
+      },
+    );
+  }
+
+  /**
+   * Sends a transfer_decision control frame accepting or rejecting an incoming PC offer.
+   */
+  Future<void> sendTransferDecision({
+    required String batchId,
+    String? transferId,
+    required String decision,
+    String reason = '',
+  }) async {
+    final payload = <String, dynamic>{
+      'batch_id': batchId,
+      'decision': decision,
+      if (transferId != null && transferId.isNotEmpty) 'transfer_id': transferId,
+      if (reason.isNotEmpty) 'reason': reason,
+    };
+    await _sendControlEnvelope(
+      type: 'transfer_decision',
+      payload: payload,
+    );
+  }
+
+  /**
+   * Sends a transfer_status control frame reporting transfer lifecycle progress.
+   */
+  Future<void> sendTransferStatus({
+    required String transferId,
+    required TransferDirection direction,
+    required String name,
+    required TransferItemState state,
+    int bytesDone = 0,
+    int totalBytes = 0,
+    String? errorCode,
+  }) async {
+    final payload = <String, dynamic>{
+      'transfer_id': transferId,
+      'direction': direction.wireValue,
+      'name': name,
+      'state': state.wireValue,
+      'bytes_done': bytesDone,
+      'total_bytes': totalBytes,
+      if (errorCode != null && errorCode.isNotEmpty) 'error_code': errorCode,
+    };
+    await _sendControlEnvelope(
+      type: 'transfer_status',
+      payload: payload,
+    );
+  }
+
+  Future<void> _sendControlEnvelope({
+    required String type,
+    required Map<String, dynamic> payload,
+  }) async {
+    final transport = _transport;
+    if (_status != ConnectionStateStatus.connected ||
+        transport == null ||
+        !transport.isOpen) {
+      return;
+    }
+    final envelope = ProtocolEnvelope(
+      type: type,
+      msgId: _nextMsgId(),
+      ts: _now().millisecondsSinceEpoch,
+      payload: payload,
+    );
+    try {
+      await transport.send(envelope);
+    } catch (error) {
+      developer.log(
+        'Failed to send control frame ($type): $error',
+        name: 'phoneTyping.conn',
+      );
+    }
   }
 
   /**
@@ -727,6 +904,8 @@ class ConnectionManager extends ChangeNotifier {
           'client_name': clientName,
           'token': pc.token,
           'channel': channel.wireValue,
+          'capabilities': const <String>[kMediaTransferCapability],
+          'allow_receive_from_pc': _allowReceiveFromPc,
         },
       );
       await client.send(authEnvelope);
@@ -816,6 +995,29 @@ class ConnectionManager extends ChangeNotifier {
   }
 
   Future<void> _syncPairedPcFromAuthOk(Map<String, dynamic> payload) async {
+    final rawCaps = payload['capabilities'];
+    if (rawCaps is List) {
+      _serverCapabilities = List<String>.unmodifiable(
+        rawCaps.whereType<String>(),
+      );
+    } else {
+      _serverCapabilities = const <String>[];
+    }
+
+    final rawPolicy = payload['transfer_policy'];
+    if (rawPolicy is Map<String, dynamic>) {
+      final parsedPolicy = TransferPolicySnapshot.fromJson(rawPolicy);
+      _pcTransferPolicy = parsedPolicy;
+      if (parsedPolicy.receiveDir.isNotEmpty) {
+        _lastKnownPcReceiveDir = parsedPolicy.receiveDir;
+        if (onPcReceiveDirUpdated != null) {
+          await onPcReceiveDirUpdated!(parsedPolicy.receiveDir);
+        }
+      }
+    } else {
+      _pcTransferPolicy = null;
+    }
+
     final current = _pairedPc;
     if (current == null) {
       return;
@@ -1003,6 +1205,46 @@ class ConnectionManager extends ChangeNotifier {
           );
         }
         break;
+      case 'transfer_policy_sync':
+        final basePolicy = _pcTransferPolicy ?? const TransferPolicySnapshot();
+        final updatedPolicy = basePolicy.applySyncPayload(envelope.payload);
+        _pcTransferPolicy = updatedPolicy;
+        if (updatedPolicy.receiveDir.isNotEmpty &&
+            updatedPolicy.receiveDir != _lastKnownPcReceiveDir) {
+          _lastKnownPcReceiveDir = updatedPolicy.receiveDir;
+          final callback = onPcReceiveDirUpdated;
+          if (callback != null) {
+            unawaited(Future<void>.sync(() => callback(updatedPolicy.receiveDir)));
+          }
+        }
+        _notifySafe();
+        break;
+      case 'transfer_offer':
+        try {
+          final offer = TransferOffer.fromPayload(envelope.payload);
+          if (!_transferOfferController.isClosed) {
+            _transferOfferController.add(offer);
+          }
+        } catch (error) {
+          developer.log(
+            'Malformed transfer_offer payload: $error',
+            name: 'phoneTyping.conn',
+          );
+        }
+        break;
+      case 'transfer_status':
+        try {
+          final statusUpdate = TransferStatusUpdate.fromPayload(envelope.payload);
+          if (!_transferStatusController.isClosed) {
+            _transferStatusController.add(statusUpdate);
+          }
+        } catch (error) {
+          developer.log(
+            'Malformed transfer_status payload: $error',
+            name: 'phoneTyping.conn',
+          );
+        }
+        break;
       default:
         break;
     }
@@ -1020,6 +1262,8 @@ class ConnectionManager extends ChangeNotifier {
     _activeChannel = null;
     _activeHost = null;
     _rttMs = null;
+    _pcTransferPolicy = null;
+    _serverCapabilities = const <String>[];
     _lastErrorCode = reasonCode;
     _lastErrorDetail = reasonDetail;
 
@@ -1094,6 +1338,12 @@ class ConnectionManager extends ChangeNotifier {
     _transport = null;
     if (current != null) {
       unawaited(current.close());
+    }
+    if (!_transferOfferController.isClosed) {
+      unawaited(_transferOfferController.close());
+    }
+    if (!_transferStatusController.isClosed) {
+      unawaited(_transferStatusController.close());
     }
     super.dispose();
   }

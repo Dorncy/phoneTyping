@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/app_theme.dart';
 import '../../core/connection_manager.dart';
 import '../../core/models.dart';
+import '../../core/transfer_service.dart';
 import '../../core/update_service.dart';
 import '../update/update_dialog.dart';
 
@@ -27,6 +28,12 @@ class SettingsPage extends StatefulWidget {
     required this.onShowShortcutPanelChanged,
     required this.onClearPairing,
     this.updateService,
+    this.transferService,
+    this.allowReceiveFromPc,
+    this.confirmBeforeReceiveFromPc,
+    this.onAllowReceiveFromPcChanged,
+    this.onConfirmBeforeReceiveFromPcChanged,
+    this.lastKnownPcReceiveDir,
   });
 
   final ConnectionManager connectionManager;
@@ -43,6 +50,12 @@ class SettingsPage extends StatefulWidget {
   final Future<void> Function(bool visible) onShowShortcutPanelChanged;
   final Future<void> Function() onClearPairing;
   final UpdateService? updateService;
+  final TransferService? transferService;
+  final bool? allowReceiveFromPc;
+  final bool? confirmBeforeReceiveFromPc;
+  final Future<void> Function(bool enabled)? onAllowReceiveFromPcChanged;
+  final Future<void> Function(bool enabled)? onConfirmBeforeReceiveFromPcChanged;
+  final String? lastKnownPcReceiveDir;
 
   @override
   State<SettingsPage> createState() => _SettingsPageState();
@@ -53,6 +66,8 @@ class _SettingsPageState extends State<SettingsPage> {
   late TextCommitMode _commitMode;
   late bool _showShortcutPanel;
   late AppThemePreference _themePreference;
+  late bool _allowReceiveFromPc;
+  late bool _confirmBeforeReceiveFromPc;
 
   @override
   void initState() {
@@ -61,6 +76,14 @@ class _SettingsPageState extends State<SettingsPage> {
     _commitMode = widget.textCommitMode;
     _showShortcutPanel = widget.showShortcutPanel;
     _themePreference = widget.themePreference;
+    _allowReceiveFromPc =
+        widget.transferService?.allowReceiveFromPc ??
+        widget.allowReceiveFromPc ??
+        widget.connectionManager.allowReceiveFromPc;
+    _confirmBeforeReceiveFromPc =
+        widget.transferService?.confirmBeforeReceiveFromPc ??
+        widget.confirmBeforeReceiveFromPc ??
+        true;
   }
 
   @override
@@ -150,12 +173,14 @@ class _SettingsPageState extends State<SettingsPage> {
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
-    final Listenable listenable = widget.updateService != null
-        ? Listenable.merge(<Listenable>[
-            widget.connectionManager,
-            widget.updateService!,
-          ])
-        : widget.connectionManager;
+    final listenables = <Listenable>[
+      widget.connectionManager,
+      if (widget.updateService != null) widget.updateService!,
+      if (widget.transferService != null) widget.transferService!,
+    ];
+    final Listenable listenable = listenables.length == 1
+        ? listenables.first
+        : Listenable.merge(listenables);
 
     return AnimatedBuilder(
       animation: listenable,
@@ -178,6 +203,14 @@ class _SettingsPageState extends State<SettingsPage> {
                 _buildSectionHeader(palette, '外觀與介面', Icons.tune_rounded),
                 const SizedBox(height: 8),
                 _buildAppearanceAndInterfaceCard(palette),
+                const SizedBox(height: 20),
+                _buildSectionHeader(
+                  palette,
+                  '媒體與檔案傳輸',
+                  Icons.swap_horiz_rounded,
+                ),
+                const SizedBox(height: 8),
+                _buildMediaTransferCard(palette),
                 const SizedBox(height: 20),
                 _buildSectionHeader(palette, '連線與常駐', Icons.sensors_rounded),
                 const SizedBox(height: 8),
@@ -336,6 +369,136 @@ class _SettingsPageState extends State<SettingsPage> {
               style: TextStyle(
                 color: palette.textMuted,
                 fontSize: 12,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildMediaTransferCard(AppPalette palette) {
+    final allowReceive =
+        widget.transferService?.allowReceiveFromPc ?? _allowReceiveFromPc;
+    final confirmBeforeReceive =
+        widget.transferService?.confirmBeforeReceiveFromPc ??
+        _confirmBeforeReceiveFromPc;
+
+    final liveDir = widget.connectionManager.syncedPcReceiveDir;
+    final lastKnownDir =
+        widget.connectionManager.lastKnownPcReceiveDir ??
+        widget.lastKnownPcReceiveDir;
+
+    final String pcReceiveDirDisplay;
+    if (liveDir != null && liveDir.isNotEmpty) {
+      pcReceiveDirDisplay = liveDir;
+    } else if (lastKnownDir != null && lastKnownDir.isNotEmpty) {
+      pcReceiveDirDisplay = '$lastKnownDir (上次同步)';
+    } else {
+      pcReceiveDirDisplay = '尚未連線電腦（連線後自動同步顯示）';
+    }
+
+    return Card(
+      key: const Key('media_transfer_settings_card'),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            SwitchListTile(
+              key: const Key('toggle_allow_receive_from_pc'),
+              contentPadding: EdgeInsets.zero,
+              title: const Text(
+                '允許接收來自電腦的檔案',
+                style: TextStyle(fontWeight: FontWeight.w600),
+              ),
+              subtitle: Text(
+                '預設關閉；開啟後才接受已配對電腦傳送媒體或檔案。',
+                style: TextStyle(
+                  fontSize: 12.5,
+                  color: palette.textMuted,
+                ),
+              ),
+              value: allowReceive,
+              onChanged: (value) async {
+                setState(() {
+                  _allowReceiveFromPc = value;
+                });
+                if (widget.transferService != null) {
+                  await widget.transferService!.setAllowReceiveFromPc(value);
+                } else {
+                  await widget.connectionManager.setAllowReceiveFromPc(value);
+                }
+                await widget.onAllowReceiveFromPcChanged?.call(value);
+              },
+            ),
+            const Divider(height: 20),
+            Opacity(
+              opacity: allowReceive ? 1.0 : 0.48,
+              child: SwitchListTile(
+                key: const Key('toggle_confirm_before_receive'),
+                contentPadding: EdgeInsets.zero,
+                title: const Text(
+                  '收到電腦檔案時先詢問確認',
+                  style: TextStyle(fontWeight: FontWeight.w600),
+                ),
+                subtitle: Text(
+                  '預設開啟；關閉後將於核對 SHA-256 後自動下載儲存。',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    color: palette.textMuted,
+                  ),
+                ),
+                value: confirmBeforeReceive,
+                onChanged: allowReceive
+                    ? (value) async {
+                        setState(() {
+                          _confirmBeforeReceiveFromPc = value;
+                        });
+                        if (widget.transferService != null) {
+                          await widget.transferService!
+                              .setConfirmBeforeReceiveFromPc(value);
+                        }
+                        await widget.onConfirmBeforeReceiveFromPcChanged?.call(
+                          value,
+                        );
+                      }
+                    : null,
+              ),
+            ),
+            const SizedBox(height: 12),
+            Container(
+              key: const Key('pc_receive_dir_box'),
+              width: double.infinity,
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: palette.surfaceAlt,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: palette.border),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(
+                    '電腦端目前接收儲存位置',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: palette.textMuted,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    pcReceiveDirDisplay,
+                    key: const Key('pc_receive_dir_value'),
+                    style: TextStyle(
+                      fontFamily: 'monospace',
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                      color: palette.textPrimary,
+                    ),
+                  ),
+                ],
               ),
             ),
           ],

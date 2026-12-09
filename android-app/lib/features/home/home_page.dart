@@ -7,10 +7,12 @@ import '../../core/app_theme.dart';
 import '../../core/connection_manager.dart';
 import '../../core/models.dart';
 import '../../core/storage_service.dart';
+import '../../core/transfer_service.dart';
 import '../../core/update_service.dart';
 import '../../service/background_monitor.dart';
 import '../pairing/pairing_page.dart';
 import '../settings/settings_page.dart';
+import '../transfer/transfer_page.dart';
 import '../update/update_dialog.dart';
 
 /**
@@ -144,6 +146,7 @@ class HomePage extends StatefulWidget {
     this.themePreference = AppThemePreference.light,
     this.onThemePreferenceChanged,
     this.updateService,
+    this.transferService,
   });
 
   final StorageService storageService;
@@ -154,6 +157,7 @@ class HomePage extends StatefulWidget {
   final Future<void> Function(AppThemePreference preference)?
   onThemePreferenceChanged;
   final UpdateService? updateService;
+  final TransferService? transferService;
 
   @override
   State<HomePage> createState() => _HomePageState();
@@ -166,9 +170,14 @@ class _HomePageState extends State<HomePage> {
   late bool _backgroundMonitorEnabled;
   late bool _showShortcutPanel;
   bool _showExtendedKeys = false;
+  int _selectedTabIndex = 0;
   String _lastLiveCommittedText = '';
   bool _suppressLiveListener = false;
   Future<void> _liveDispatchChain = Future<void>.value();
+  TransferService? _ownedTransferService;
+
+  TransferService get _effectiveTransferService =>
+      widget.transferService ?? _ownedTransferService!;
 
   @override
   void initState() {
@@ -183,16 +192,45 @@ class _HomePageState extends State<HomePage> {
     if (_inputMode == InputMode.live) {
       _armLiveSentinel();
     }
+    if (widget.transferService == null) {
+      _ownedTransferService = TransferService(
+        connectionManager: widget.connectionManager,
+        storageService: widget.storageService,
+        backgroundMonitor: widget.backgroundMonitor,
+      );
+    }
+    _effectiveTransferService.onSharedItemsArrived = _handleSharedItemsArrived;
+    if (_effectiveTransferService.consumePendingShareFocus()) {
+      _selectedTabIndex = 1;
+    }
     _textController.addListener(_onTextControllerChanged);
     widget.connectionManager.addListener(_onConnectionChanged);
   }
 
   @override
   void dispose() {
+    if (identical(
+      _effectiveTransferService.onSharedItemsArrived,
+      _handleSharedItemsArrived,
+    )) {
+      _effectiveTransferService.onSharedItemsArrived = null;
+    }
+    _ownedTransferService?.dispose();
     _textController.removeListener(_onTextControllerChanged);
     widget.connectionManager.removeListener(_onConnectionChanged);
     _textController.dispose();
     super.dispose();
+  }
+
+  void _handleSharedItemsArrived() {
+    if (!mounted) {
+      return;
+    }
+    if (_selectedTabIndex != 1) {
+      setState(() {
+        _selectedTabIndex = 1;
+      });
+    }
   }
 
   void _onConnectionChanged() {
@@ -491,6 +529,7 @@ class _HomePageState extends State<HomePage> {
           },
           onClearPairing: () async {
             await widget.storageService.clearPairedPc();
+            await widget.storageService.saveLastKnownPcReceiveDir(null);
             await widget.connectionManager.setPairedPc(
               null,
               autoConnect: false,
@@ -500,6 +539,9 @@ class _HomePageState extends State<HomePage> {
             );
           },
           updateService: widget.updateService,
+          transferService: _effectiveTransferService,
+          lastKnownPcReceiveDir:
+              widget.storageService.loadLastKnownPcReceiveDir(),
         ),
       ),
     );
@@ -565,12 +607,12 @@ class _HomePageState extends State<HomePage> {
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
     final isDarkTheme = widget.themePreference == AppThemePreference.dark;
-    final Listenable listenable = widget.updateService != null
-        ? Listenable.merge(<Listenable>[
-            widget.connectionManager,
-            widget.updateService!,
-          ])
-        : widget.connectionManager;
+    final listenables = <Listenable>[
+      widget.connectionManager,
+      _effectiveTransferService,
+      if (widget.updateService != null) widget.updateService!,
+    ];
+    final Listenable listenable = Listenable.merge(listenables);
 
     return AnimatedBuilder(
       animation: listenable,
@@ -583,6 +625,8 @@ class _HomePageState extends State<HomePage> {
                 updateService.shouldShowHomeBanner)
             ? updateService.lastResult?.release
             : null;
+        final transferBadgeCount =
+            _effectiveTransferService.activeOrPendingBadgeCount;
 
         return Scaffold(
           backgroundColor: palette.background,
@@ -652,29 +696,163 @@ class _HomePageState extends State<HomePage> {
             ],
           ),
           body: SafeArea(
-            child: ListView(
-              padding: const EdgeInsets.fromLTRB(16, 6, 16, 24),
-              children: <Widget>[
-                if (updateRelease != null) ...<Widget>[
-                  _buildUpdateBanner(palette, updateRelease),
-                  const SizedBox(height: 10),
-                ],
-                _buildStatusCapsule(palette, snapshot),
-                if (showNotice) ...<Widget>[
-                  const SizedBox(height: 10),
-                  _buildStatusNotice(palette, snapshot),
-                ],
-                const SizedBox(height: 14),
-                _buildInputCard(palette),
-                if (_showShortcutPanel) ...<Widget>[
-                  const SizedBox(height: 14),
-                  _buildShortcutPanel(palette),
-                ],
-              ],
-            ),
+            child: _selectedTabIndex == 0
+                ? ListView(
+                    padding: const EdgeInsets.fromLTRB(16, 6, 16, 24),
+                    children: <Widget>[
+                      if (updateRelease != null) ...<Widget>[
+                        _buildUpdateBanner(palette, updateRelease),
+                        const SizedBox(height: 10),
+                      ],
+                      _buildStatusCapsule(palette, snapshot),
+                      if (showNotice) ...<Widget>[
+                        const SizedBox(height: 10),
+                        _buildStatusNotice(palette, snapshot),
+                      ],
+                      const SizedBox(height: 14),
+                      _buildInputCard(palette),
+                      if (_showShortcutPanel) ...<Widget>[
+                        const SizedBox(height: 14),
+                        _buildShortcutPanel(palette),
+                      ],
+                    ],
+                  )
+                : TransferPage(
+                    connectionManager: widget.connectionManager,
+                    transferService: _effectiveTransferService,
+                  ),
+          ),
+          bottomNavigationBar: _buildBottomNavBar(
+            palette: palette,
+            transferBadgeCount: transferBadgeCount,
           ),
         );
       },
+    );
+  }
+
+  Widget _buildBottomNavBar({
+    required AppPalette palette,
+    required int transferBadgeCount,
+  }) {
+    return Container(
+      key: const Key('home_bottom_nav'),
+      decoration: BoxDecoration(
+        color: palette.surface,
+        border: Border(top: BorderSide(color: palette.border)),
+      ),
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          child: Row(
+            children: <Widget>[
+              Expanded(
+                child: _buildNavTabButton(
+                  key: const Key('nav_tab_input'),
+                  palette: palette,
+                  icon: Icons.keyboard_alt_rounded,
+                  label: '輸入',
+                  selected: _selectedTabIndex == 0,
+                  badgeCount: 0,
+                  onTap: () {
+                    if (_selectedTabIndex != 0) {
+                      setState(() {
+                        _selectedTabIndex = 0;
+                      });
+                    }
+                  },
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _buildNavTabButton(
+                  key: const Key('nav_tab_transfer'),
+                  palette: palette,
+                  icon: Icons.swap_horiz_rounded,
+                  label: '傳檔',
+                  selected: _selectedTabIndex == 1,
+                  badgeCount: transferBadgeCount,
+                  onTap: () {
+                    if (_selectedTabIndex != 1) {
+                      setState(() {
+                        _selectedTabIndex = 1;
+                      });
+                    }
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildNavTabButton({
+    required Key key,
+    required AppPalette palette,
+    required IconData icon,
+    required String label,
+    required bool selected,
+    required int badgeCount,
+    required VoidCallback onTap,
+  }) {
+    final fgColor = selected
+        ? (palette.isDark ? palette.accent : palette.accentSecondary)
+        : palette.textMuted;
+    final bgColor = selected
+        ? palette.accent.withValues(alpha: palette.isDark ? 0.18 : 0.13)
+        : Colors.transparent;
+
+    return Material(
+      color: bgColor,
+      borderRadius: BorderRadius.circular(11),
+      child: InkWell(
+        key: key,
+        borderRadius: BorderRadius.circular(11),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 10),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: <Widget>[
+              Icon(icon, size: 18, color: fgColor),
+              const SizedBox(width: 6),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w700,
+                  color: fgColor,
+                ),
+              ),
+              if (badgeCount > 0) ...<Widget>[
+                const SizedBox(width: 6),
+                Container(
+                  key: const Key('nav_transfer_badge'),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 1.5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: palette.accent,
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Text(
+                    '$badgeCount',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: palette.onAccent,
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
     );
   }
 

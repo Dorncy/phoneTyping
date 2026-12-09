@@ -218,6 +218,25 @@ func (m *Manager) Authenticate(clientID, clientName, token, channel string) (Tru
 }
 
 /**
+ * AuthenticateClientToken verifies that clientID is an already-trusted device presenting its valid token.
+ * Used by the HTTPS transfer data plane without mutating trust state.
+ */
+func (m *Manager) AuthenticateClientToken(clientID, token string) bool {
+	clientID = strings.TrimSpace(clientID)
+	token = strings.TrimSpace(token)
+	if clientID == "" || token == "" {
+		return false
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	existing, known := m.state.TrustedDevices[clientID]
+	if !known {
+		return false
+	}
+	return constantTimeEqual(existing.Token, token) || constantTimeEqual(m.state.PairingToken, token)
+}
+
+/**
  * ListTrustedDevices returns all trusted devices sorted deterministically by ClientID.
  */
 func (m *Manager) ListTrustedDevices() []TrustedDevice {

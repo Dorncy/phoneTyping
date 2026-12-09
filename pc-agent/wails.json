@@ -1,0 +1,13 @@
+{
+  "$schema": "https://wails.io/schemas/config.v2.json",
+  "name": "phoneTyping",
+  "outputfilename": "phoneTyping",
+  "frontend:install": "",
+  "frontend:build": "",
+  "frontend:dir": "cmd/agent/frontend",
+  "wailsjsdir": "cmd/agent/frontend/wailsjs",
+  "assetdir": "cmd/agent/frontend/dist",
+  "author": {
+    "name": "phoneTyping"
+  }
+}

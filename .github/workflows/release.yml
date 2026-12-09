@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version_override:
-        description: 'Optional version override for dry-run builds (e.g. 2.0.0)'
+        description: 'Optional version override for dry-run builds (e.g. 3.0.0)'
         required: false
         default: ''
 
@@ -47,7 +47,7 @@ jobs:
             if ($pub -match '(?m)^version:\s*([^\s+#]+)') {
               $clean = $Matches[1]
             } else {
-              $clean = "2.0.0"
+              $clean = "3.0.0"
             }
           }
           Write-Output "version=$clean" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
@@ -62,7 +62,7 @@ jobs:
           go vet ./...
           go test -v ./...
 
-      - name: Build slim Windows executable
+      - name: Build slim Windows standalone desktop app (Wails v2)
         shell: pwsh
         working-directory: pc-agent
         env:
@@ -71,7 +71,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path dist-out | Out-Null
           $ldflags = "-H windowsgui -s -w -X phonetyping/pc-agent/internal/version.Version=$env:RELEASE_VERSION"
-          go build -trimpath -ldflags $ldflags -o dist-out\phoneTyping.exe .\cmd\agent
+          go build -tags 'desktop,production' -trimpath -ldflags $ldflags -o dist-out\phoneTyping.exe .\cmd\agent
           Get-Item dist-out\phoneTyping.exe | Select-Object Name, Length
 
       - name: Upload PC agent artifact

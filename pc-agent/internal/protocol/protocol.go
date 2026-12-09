@@ -16,6 +16,13 @@ const (
 	DefaultDedupCapacity = 500
 	DefaultDedupTTL      = 60 * time.Second
 
+	DefaultTransferChunkSize   = 2 * 1024 * 1024
+	MaxTransferChunkSize       = 4 * 1024 * 1024
+	DefaultTransferMaxFileSize = 4 * 1024 * 1024 * 1024
+	DefaultDiskReserveBytes    = 500 * 1024 * 1024
+
+	CapabilityMediaTransferV1 = "media_transfer_v1"
+
 	MaxTextCommitLen    = 20000
 	MaxClipboardPushLen = 100000
 	MaxMsgIDLen         = 64
@@ -23,15 +30,19 @@ const (
 )
 
 const (
-	TypeAuth          = "auth"
-	TypeAuthOK        = "auth_ok"
-	TypeAuthError     = "auth_error"
-	TypeTextCommit    = "text_commit"
-	TypeKeyAction     = "key_action"
-	TypeClipboardPush = "clipboard_push"
-	TypeAck           = "ack"
-	TypePing          = "ping"
-	TypePong          = "pong"
+	TypeAuth               = "auth"
+	TypeAuthOK             = "auth_ok"
+	TypeAuthError          = "auth_error"
+	TypeTextCommit         = "text_commit"
+	TypeKeyAction          = "key_action"
+	TypeClipboardPush      = "clipboard_push"
+	TypeAck                = "ack"
+	TypePing               = "ping"
+	TypePong               = "pong"
+	TypeTransferPolicySync = "transfer_policy_sync"
+	TypeTransferOffer      = "transfer_offer"
+	TypeTransferDecision   = "transfer_decision"
+	TypeTransferStatus     = "transfer_status"
 )
 
 const (
@@ -79,19 +90,92 @@ type Envelope struct {
  * AuthPayload carries client credentials sent as the first frame after connect.
  */
 type AuthPayload struct {
-	ClientID   string `json:"client_id"`
-	ClientName string `json:"client_name"`
-	Token      string `json:"token"`
-	Channel    string `json:"channel"`
+	ClientID           string   `json:"client_id"`
+	ClientName         string   `json:"client_name"`
+	Token              string   `json:"token"`
+	Channel            string   `json:"channel"`
+	Capabilities       []string `json:"capabilities,omitempty"`
+	AllowReceiveFromPC bool     `json:"allow_receive_from_pc,omitempty"`
+}
+
+/**
+ * TransferPolicyPayload describes the PC agent's active media transfer policy and receive path.
+ */
+type TransferPolicyPayload struct {
+	PhoneToPC      bool   `json:"phone_to_pc"`
+	PCToPhone      bool   `json:"pc_to_phone"`
+	ReceiveDir     string `json:"receive_dir"`
+	OrganizeByType bool   `json:"organize_by_type"`
+	MaxFileBytes   int64  `json:"max_file_bytes"`
+	ChunkSizeBytes int64  `json:"chunk_size_bytes"`
 }
 
 /**
  * AuthOKPayload is returned by the PC agent upon successful authentication.
  */
 type AuthOKPayload struct {
-	DeviceID      string `json:"device_id"`
-	PCName        string `json:"pc_name"`
-	ServerVersion string `json:"server_version"`
+	DeviceID       string                 `json:"device_id"`
+	PCName         string                 `json:"pc_name"`
+	ServerVersion  string                 `json:"server_version"`
+	Channel        string                 `json:"channel,omitempty"`
+	Capabilities   []string               `json:"capabilities,omitempty"`
+	TransferPolicy *TransferPolicyPayload `json:"transfer_policy,omitempty"`
+}
+
+/**
+ * TransferPolicySyncPayload synchronizes bidirectional policy toggles and PC receive path.
+ */
+type TransferPolicySyncPayload struct {
+	AllowPCToPhone     *bool  `json:"allow_pc_to_phone,omitempty"`
+	AllowReceiveFromPC *bool  `json:"allow_receive_from_pc,omitempty"`
+	ReceiveDir         string `json:"receive_dir,omitempty"`
+	OrganizeByType     *bool  `json:"organize_by_type,omitempty"`
+	MaxFileBytes       int64  `json:"max_file_bytes,omitempty"`
+	ChunkSizeBytes     int64  `json:"chunk_size_bytes,omitempty"`
+}
+
+/**
+ * TransferOfferItem describes a single file offered from PC to Android.
+ */
+type TransferOfferItem struct {
+	TransferID string `json:"transfer_id"`
+	Name       string `json:"name"`
+	Size       int64  `json:"size"`
+	Mime       string `json:"mime"`
+	Kind       string `json:"kind"`
+	SHA256     string `json:"sha256"`
+}
+
+/**
+ * TransferOfferPayload notifies the phone of pending PC-to-phone files.
+ */
+type TransferOfferPayload struct {
+	BatchID string              `json:"batch_id"`
+	Ticket  string              `json:"ticket"`
+	Items   []TransferOfferItem `json:"items"`
+}
+
+/**
+ * TransferDecisionPayload conveys Android's accept/reject decision for a PC-to-phone offer.
+ */
+type TransferDecisionPayload struct {
+	BatchID    string `json:"batch_id"`
+	TransferID string `json:"transfer_id,omitempty"`
+	Decision   string `json:"decision"`
+	Reason     string `json:"reason,omitempty"`
+}
+
+/**
+ * TransferStatusPayload reports real-time transfer progress or terminal state across endpoints.
+ */
+type TransferStatusPayload struct {
+	TransferID string `json:"transfer_id"`
+	Direction  string `json:"direction,omitempty"`
+	Name       string `json:"name,omitempty"`
+	State      string `json:"state"`
+	BytesDone  int64  `json:"bytes_done,omitempty"`
+	TotalBytes int64  `json:"total_bytes,omitempty"`
+	ErrorCode  string `json:"error_code,omitempty"`
 }
 
 /**

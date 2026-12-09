@@ -28,6 +28,12 @@ class StorageService {
       'phonetyping_ignored_update_version_v1';
   static const String _keyLastUpdateCheckMs =
       'phonetyping_last_update_check_ms_v1';
+  static const String _keyAllowReceiveFromPc =
+      'phonetyping_allow_receive_from_pc_v1';
+  static const String _keyConfirmBeforeReceiveFromPc =
+      'phonetyping_confirm_before_receive_from_pc_v1';
+  static const String _keyLastKnownPcReceiveDir =
+      'phonetyping_last_known_pc_receive_dir_v1';
   static const int kMaxHistoryItems = 30;
   static final RegExp _validClientIdPattern = RegExp(r'^[A-Za-z0-9._:-]{1,64}$');
 
@@ -270,5 +276,56 @@ class StorageService {
    */
   Future<void> saveLastUpdateCheckMs(int timestampMs) async {
     await _prefs.setInt(_keyLastUpdateCheckMs, timestampMs);
+  }
+
+  /**
+   * Loads whether receiving files from PC is allowed, defaulting to false for safety.
+   */
+  bool loadAllowReceiveFromPc() {
+    return _prefs.getBool(_keyAllowReceiveFromPc) ?? false;
+  }
+
+  /**
+   * Persists whether receiving files from PC is allowed.
+   */
+  Future<void> saveAllowReceiveFromPc(bool allowed) async {
+    await _prefs.setBool(_keyAllowReceiveFromPc, allowed);
+  }
+
+  /**
+   * Loads whether incoming PC files require confirmation before downloading, defaulting to true.
+   */
+  bool loadConfirmBeforeReceiveFromPc() {
+    return _prefs.getBool(_keyConfirmBeforeReceiveFromPc) ?? true;
+  }
+
+  /**
+   * Persists whether incoming PC files require confirmation before downloading.
+   */
+  Future<void> saveConfirmBeforeReceiveFromPc(bool confirm) async {
+    await _prefs.setBool(_keyConfirmBeforeReceiveFromPc, confirm);
+  }
+
+  /**
+   * Loads the last synced PC receive directory path, or null if never synced.
+   */
+  String? loadLastKnownPcReceiveDir() {
+    final value = _prefs.getString(_keyLastKnownPcReceiveDir);
+    if (value == null || value.trim().isEmpty) {
+      return null;
+    }
+    return value.trim();
+  }
+
+  /**
+   * Persists or clears the last synced PC receive directory path.
+   */
+  Future<void> saveLastKnownPcReceiveDir(String? dirPath) async {
+    final trimmed = dirPath?.trim();
+    if (trimmed == null || trimmed.isEmpty) {
+      await _prefs.remove(_keyLastKnownPcReceiveDir);
+      return;
+    }
+    await _prefs.setString(_keyLastKnownPcReceiveDir, trimmed);
   }
 }

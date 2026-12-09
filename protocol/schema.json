@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "phoneTyping WebSocket & Discovery Protocol v1",
-  "description": "Shared protocol contract between Go pc-agent (WSS Server) and Flutter android-app (Client).",
-  "version": "1.0.0",
+  "title": "phoneTyping WebSocket, Discovery & Media Transfer Protocol v2",
+  "description": "Shared protocol contract between Go pc-agent (WSS + HTTPS Data Plane on TCP 17890) and Flutter android-app (Client).",
+  "version": "3.0.0",
   "defaults": {
     "wss_port": 17890,
     "discovery_udp_port": 17891,
@@ -10,7 +10,11 @@
     "heartbeat_timeout_ms": 8000,
     "dedup_cache_capacity": 500,
     "dedup_ttl_seconds": 60,
-    "usb_loopback_host": "127.0.0.1"
+    "usb_loopback_host": "127.0.0.1",
+    "transfer_chunk_size_bytes": 2097152,
+    "transfer_max_chunk_bytes": 4194304,
+    "transfer_max_file_bytes": 4294967296,
+    "transfer_disk_reserve_bytes": 524288000
   },
   "qr_pairing_payload": {
     "type": "object",
@@ -69,7 +73,11 @@
           "clipboard_push",
           "ack",
           "ping",
-          "pong"
+          "pong",
+          "transfer_policy_sync",
+          "transfer_offer",
+          "transfer_decision",
+          "transfer_status"
         ]
       },
       "msg_id": { "type": "string", "minLength": 1, "maxLength": 64 },
@@ -84,7 +92,30 @@
         "client_id": { "type": "string" },
         "client_name": { "type": "string" },
         "token": { "type": "string" },
-        "channel": { "type": "string", "enum": ["usb", "wifi"] }
+        "channel": { "type": "string", "enum": ["usb", "wifi"] },
+        "capabilities": { "type": "array", "items": { "type": "string" } },
+        "allow_receive_from_pc": { "type": "boolean", "default": false }
+      }
+    },
+    "auth_ok": {
+      "required": ["device_id", "pc_name", "server_version", "channel"],
+      "properties": {
+        "device_id": { "type": "string" },
+        "pc_name": { "type": "string" },
+        "server_version": { "type": "string" },
+        "channel": { "type": "string", "enum": ["usb", "wifi"] },
+        "capabilities": { "type": "array", "items": { "type": "string" } },
+        "transfer_policy": {
+          "type": "object",
+          "properties": {
+            "phone_to_pc": { "type": "boolean", "default": true },
+            "pc_to_phone": { "type": "boolean", "default": false },
+            "receive_dir": { "type": "string" },
+            "organize_by_type": { "type": "boolean", "default": false },
+            "max_file_bytes": { "type": "integer" },
+            "chunk_size_bytes": { "type": "integer" }
+          }
+        }
       }
     },
     "text_commit": {
@@ -132,6 +163,74 @@
         "error_code": { "type": "string" },
         "detail": { "type": "string" }
       }
+    },
+    "transfer_policy_sync": {
+      "properties": {
+        "allow_pc_to_phone": { "type": "boolean" },
+        "allow_receive_from_pc": { "type": "boolean" },
+        "receive_dir": { "type": "string" },
+        "organize_by_type": { "type": "boolean" },
+        "max_file_bytes": { "type": "integer" },
+        "chunk_size_bytes": { "type": "integer" }
+      }
+    },
+    "transfer_offer": {
+      "required": ["batch_id", "items", "ticket"],
+      "properties": {
+        "batch_id": { "type": "string" },
+        "ticket": { "type": "string" },
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["transfer_id", "name", "size", "mime", "kind", "sha256"],
+            "properties": {
+              "transfer_id": { "type": "string" },
+              "name": { "type": "string" },
+              "size": { "type": "integer" },
+              "mime": { "type": "string" },
+              "kind": { "type": "string", "enum": ["photo", "video", "file"] },
+              "sha256": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    "transfer_decision": {
+      "required": ["batch_id", "decision"],
+      "properties": {
+        "batch_id": { "type": "string" },
+        "transfer_id": { "type": "string" },
+        "decision": { "type": "string", "enum": ["accept", "reject"] },
+        "reason": { "type": "string" }
+      }
+    },
+    "transfer_status": {
+      "required": ["transfer_id", "state"],
+      "properties": {
+        "transfer_id": { "type": "string" },
+        "direction": { "type": "string", "enum": ["phone_to_pc", "pc_to_phone"] },
+        "name": { "type": "string" },
+        "state": {
+          "type": "string",
+          "enum": ["queued", "transferring", "verifying", "completed", "failed", "cancelled"]
+        },
+        "bytes_done": { "type": "integer" },
+        "total_bytes": { "type": "integer" },
+        "error_code": { "type": "string" }
+      }
+    }
+  },
+  "data_plane_https": {
+    "base_path": "/api/v1/transfer",
+    "port": 17890,
+    "tls": "Shared PC self-signed ECDSA P-256 certificate with SHA-256 pinning",
+    "endpoints": {
+      "upload_init": "POST /api/v1/transfer/upload/init",
+      "upload_chunk": "PUT /api/v1/transfer/upload/{id}/chunk?offset={N}",
+      "upload_complete": "POST /api/v1/transfer/upload/{id}/complete",
+      "upload_cancel": "DELETE /api/v1/transfer/upload/{id}",
+      "download_file": "GET /api/v1/transfer/download/{id}"
     }
   }
 }

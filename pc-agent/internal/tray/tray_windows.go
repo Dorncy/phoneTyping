@@ -41,11 +41,12 @@ const (
 	idiApplication = 32512
 
 	menuOpenUI        = 1001
-	menuToggleUSBOnly = 1002
-	menuRefreshADB    = 1003
-	menuToggleAuto    = 1004
-	menuCheckUpdate   = 1005
-	menuExit          = 1006
+	menuOpenFolder    = 1002
+	menuToggleUSBOnly = 1003
+	menuRefreshADB    = 1004
+	menuToggleAuto    = 1005
+	menuCheckUpdate   = 1006
+	menuExit          = 1007
 )
 
 var (
@@ -124,6 +125,7 @@ type notifyIconDataW struct {
  */
 type Callbacks struct {
 	OnOpenUI        func()
+	OnOpenFolder    func()
 	OnToggleUSBOnly func()
 	IsUSBOnly       func() bool
 	OnRefreshADB    func()
@@ -288,6 +290,10 @@ func (t *TrayIcon) dispatchMenuCommand(cmdID uint32) {
 		if t.cb.OnOpenUI != nil {
 			go t.cb.OnOpenUI()
 		}
+	case menuOpenFolder:
+		if t.cb.OnOpenFolder != nil {
+			go t.cb.OnOpenFolder()
+		}
 	case menuToggleUSBOnly:
 		if t.cb.OnToggleUSBOnly != nil {
 			go t.cb.OnToggleUSBOnly()
@@ -319,7 +325,9 @@ func (t *TrayIcon) showContextMenu(hwnd uintptr) {
 	}
 	defer procDestroyMenu.Call(hMenu)
 
-	appendMenuItem(hMenu, mfString, menuOpenUI, "開啟配對與設定控制台（QR Code）")
+	appendMenuItem(hMenu, mfString, menuOpenUI, "開啟 phoneTyping 主視窗")
+	appendMenuItem(hMenu, mfString, menuOpenFolder, "開啟媒體接收資料夾")
+	appendMenuItem(hMenu, mfSeparator, 0, "")
 
 	usbOnly := t.cb.IsUSBOnly != nil && t.cb.IsUSBOnly()
 	usbLabel := "僅 USB 有線模式（關閉區域網）"

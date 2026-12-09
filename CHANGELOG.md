@@ -13,6 +13,45 @@
 
 ---
 
+## [3.0.0] - 2026-12-10
+
+全面升級 PC 端為 **Wails v2 獨立 Windows 桌面軟體**（告別外部瀏覽器控制台），並新增 **USB 與 Wi-Fi 雙通道加密媒體與檔案傳輸**（手機 → 電腦預設開啟、電腦 → 手機雙端預設關閉），同步完成 15 項獨立程式碼審查修補與 5 項核心邏輯變異驗證。
+
+### 升級注意事項（Upgrade Notes）
+- **自 v2.0.0 原地覆蓋升級**：Android 端沿用與 `v2.0.0` 相同的正式 Release Keystore，可直接於 App 內檢查更新並原地覆蓋安裝，完整保留配對紀錄與個人偏好；PC 端直接替換 `phoneTyping.exe` 即可，既有設定與自訂接收路徑將透過 `%APPDATA%\phoneTyping\config.json` 永久保留。
+- **PC 端移除外部瀏覽器控制台**：`v3.0.0` 不再開啟 `http://127.0.0.1:17892`（移除 `-open-ui` 與 `-ui-port` 參數），改由獨立桌面視窗提供所有管理、配對、傳檔與設定功能，並新增 `-hidden` 啟動參數（直接縮小常駐於系統匣）。
+
+### 新增功能（Added）
+- **Windows 獨立桌面軟體（Wails v2 + Microsoft Edge WebView2）**：
+  - 以純 Go（`CGO_ENABLED=0`）搭配 `-tags 'desktop,production'` 編譯為單一 `phoneTyping.exe`，內嵌暖米淺色（Warm Linen）／深邃極光（Midnight Precision）雙主題三頁側邊欄介面（「總覽與配對」、「媒體與傳檔」、「設定與更新」）。
+  - 視窗關閉鈕（`×`）自動隱藏至 Windows 系統匣常駐；系統匣選單升級為「開啟 phoneTyping 主視窗」與新增「開啟媒體接收資料夾」。
+  - 整合桌面原生能力：原生資料夾挑選對話框（變更媒體接收目錄）、原生多選檔案對話框、以及 **大檔零拷貝原生拖放（`OnFileDrop`）** 直接取得實體路徑傳送至手機。
+  - 新增 `pc-agent/internal/config` 模組，以 `.tmp → Rename` 原子寫入持久化 `%APPDATA%\phoneTyping\config.json` 並維護 `media_receive_dir_customized` 旗標，確保自訂接收目錄於跨版本更新、重啟或外接磁碟暫時離線時絕不重設，且即時同步顯示於手機設定頁。
+- **USB / Wi-Fi 雙通道雙向媒體與檔案傳輸（`protocol/schema.json` v2）**：
+  - 共用既有 TCP `17890` TLS 伺服器（ECDSA P-256 + SHA-256 指紋釘選）與 USB `adb reverse` 隧道，免開新防火牆埠；採控制平面（WSS `transfer_policy_sync`／`transfer_offer`／`transfer_decision`／`transfer_status`）與資料平面（HTTPS `/api/v1/transfer/*`）分離架構，傳輸大影片零阻塞毫秒級打字。
+  - 實作 **2 MB 分塊串流斷點續傳**、**強制 SHA-256 完整性校驗**、單檔預設 4 GB 上限、磁碟 500 MB 保留緩衝與 24 小時孤立 `.part` 清理。
+  - **手機 → 電腦（預設開啟）**：Android `MainActivity.kt` 新增原生媒體橋接（`com.phonetyping.phone_typing/media`），支援系統 Photo Picker 多選照片影片、SAF 多選任意檔案、O(1) `FileChannel` 分段串流讀取，並於 `AndroidManifest.xml` 註冊 `ACTION_SEND`／`ACTION_SEND_MULTIPLE` 支援相簿一鍵「分享 → phoneTyping」原畫質送至電腦（預設同層存放於 `Downloads\phoneTyping`）。
+  - **電腦 → 手機（雙端預設關閉）**：PC 端（`allow_pc_to_phone`）與 Android 端（`allowReceiveFromPc`）雙端預設皆為關閉；未開啟時手機「傳檔」頁自動隱藏傳入介面並拒收 Offer。雙端皆開啟後支援「收到時先跳確認再下載（預設）」或「自動接收」，並透過 Android 原生 MediaStore API 寫入 `Pictures/phoneTyping`、`Movies/phoneTyping`、`Downloads/phoneTyping`。
+- **打包腳本與 CI/CD 升級**：
+  - 更新 `scripts/build-release.ps1` 與 `.github/workflows/release.yml`，以 `-tags 'desktop,production'` 建置單一 Wails v2 `phoneTyping.exe` 並同步更新預設目標版號至 `3.0.0`。
+
+### 安全性強化與審查修復（Security & Review Fixes）
+完成涵蓋 5 項高風險（`H-1`–`H-5`）、6 項中風險（`M-1`–`M-6`）與 4 項低風險（`L-1`–`L-4`）共 **15 項獨立程式碼審查修補**：
+- **斷點續傳鍵值對齊（`H-1`）**：Go 端同時以 `transferID` 與 `(clientID, resume_id)`（`uploadByResume`）索引上傳工作；Dart 端優先送出 `transferId`、否則送出穩定的 `resumeId`，確保斷線續傳準確恢復偏移。
+- **檔案句柄洩漏與過期工作清理（`H-2`）**：實作 `PruneExpiredSessions()`、5 分鐘背景定時清理、程式關閉時 `Manager.Close()` 全量釋放、單裝置並行上限（8 筆）、已承諾寫入磁碟配額計算與完整失敗事件通知。
+- **關閉雙向開關即時中止串流（`H-3`）**：新增 `policyGuardReadSeeker` 於每次 `Read` 檢查下載狀態與策略，PC 端關閉 `pc_to_phone` 時即時撤銷並廣播取消下載；Android 端落實雙閘道檢查（`isBidirectionalEnabled`）並於策略同步關閉時立即清除待確認 Offer（`_revokeIncomingTransfers`）。
+- **檔案落地 TOCTOU、符號連結與多點保留字防護（`H-4`）**：保留裝置名檢核擴充至首個 `.` 前段落（阻擋 `CON.tar.gz` 類名稱），以 `os.Lstat` + `EvalSymlinks` 阻擋符號連結，並於鎖內以 `O_CREATE|O_EXCL` 原子預留與改名前二次核對。
+- **遠端狀態擁有權與 Range 續傳保留（`H-5`）**：`HandleRemoteDecision`／`HandleRemoteStatus` 嚴格驗證 `clientID` 擁有權、方向、合法狀態列舉與 `BytesDone` 邊界，且於 `StateFailed` 保留下載白名單項目以支援後續 `HTTP Range` 續傳。
+- **Android MediaStore MIME 相容與串流強韌性（`M-1`–`M-6`）**：補強 `.heic`/`.mkv` 等格式 MIME 映射與 `Downloads/phoneTyping` 自動降級；修正取消排隊項目誤關執行中 HTTP 連線之問題；PC 桌面進度推播節流（200 ms）與 QR Data URL 快取；`OnFileDrop` 雜湊運算移出 UI 執行緒與目錄驗證；修補空白自訂路徑解析、`206 Content-Range` 校驗、超長 `.part` 重置與 O(1) `FileChannel` 定位。
+- **資料平面與體驗細節強化（`L-1`–`L-4`）**：資料平面 HTTPS 請求強制 `followRedirects = false`、`WriteChunk` 鎖後重驗 Ticket 與選填 `X-Client-ID` 核對；PC 桌面端繁體中文錯誤訊息轉換；修正系統匣 `OnExit` 執行順序與早期退出保護；更新所有預設版號字串至 `3.0.0`。
+
+### 測試與品質（Testing & Quality）
+- **Go 靜態檢查與單元測試**：`go vet ./...` 0 問題，`go test -count=1 ./...` 全部 **12 / 12 套件通過**（涵蓋 `internal/config`、`internal/desktop`、`internal/transfer` 等新增模組）。
+- **Flutter 與 Kotlin 驗證**：`flutter analyze` 0 問題，`flutter test` 全部 **70 / 70 通過**（既有 60 項零退化 + 新增 10 項傳檔與策略測試）；Kotlin `:app:compileDebugKotlin` 編譯通過。
+- **變異驗證**：針對 5 項核心安全與持久化判斷邏輯（Go：`config.Load` 自訂路徑保護、`ResolveDownload` 雙向開關守衛、`CompleteUpload` SHA-256 比對阻擋；Dart：`_handleIncomingOffer` 雙向開關守衛、`_processInboundDownload` SHA-256 不符拒收）執行變異驗證，**5 / 5 全部成功擊殺**並還原複測全綠。
+
+---
+
 ## [2.0.0] - 2026-12-09
 
 新增雙端自動檢查更新、Android App 內 SHA-256 完整性驗證安裝與 GitHub Actions 雲端自動發佈管線，並正式導入 Android Release Keystore 簽章與多層安全強化。

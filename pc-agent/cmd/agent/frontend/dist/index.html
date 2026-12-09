@@ -1,0 +1,1101 @@
+<!DOCTYPE html>
+<html lang="zh-Hant" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>phoneTyping</title>
+  <style>
+    :root,
+    :root[data-theme="light"] {
+      --bg: #f5f0e6;
+      --sidebar: #efe9dc;
+      --surface: #fdfbf7;
+      --surface-2: #f4eee1;
+      --border: #ddd3c0;
+      --text: #2b2620;
+      --muted: #70665b;
+      --accent: #b56534;
+      --accent-soft: rgba(181, 101, 52, 0.12);
+      --ok: #2e7d5b;
+      --ok-soft: rgba(46, 125, 91, 0.13);
+      --warn: #a6691e;
+      --warn-soft: rgba(166, 105, 30, 0.13);
+      --err: #b83b3b;
+      --err-soft: rgba(184, 59, 59, 0.12);
+      --code-bg: #f7f2e7;
+      --toast-bg: #2b2620;
+      --toast-text: #fdfbf7;
+    }
+    :root[data-theme="dark"] {
+      --bg: #0e1117;
+      --sidebar: #131823;
+      --surface: #181e2c;
+      --surface-2: #20283a;
+      --border: #2b354b;
+      --text: #e6ebf5;
+      --muted: #93a0b8;
+      --accent: #d9824c;
+      --accent-soft: rgba(217, 130, 76, 0.16);
+      --ok: #4cc38a;
+      --ok-soft: rgba(76, 195, 138, 0.15);
+      --warn: #e0af68;
+      --warn-soft: rgba(224, 175, 104, 0.14);
+      --err: #f7768e;
+      --err-soft: rgba(247, 118, 142, 0.14);
+      --code-bg: #121722;
+      --toast-bg: #242d40;
+      --toast-text: #e6ebf5;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: "Segoe UI", "Microsoft JhengHei", system-ui, -apple-system, sans-serif;
+      overflow: hidden;
+      user-select: none;
+    }
+    .app-shell {
+      display: grid;
+      grid-template-rows: 50px 1fr;
+      height: 100vh;
+    }
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 18px;
+      background: var(--sidebar);
+      border-bottom: 1px solid var(--border);
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 0.96rem;
+    }
+    .brand img {
+      width: 24px;
+      height: 24px;
+      border-radius: 6px;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      padding: 3px 10px;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+    .pill-ok { background: var(--ok-soft); color: var(--ok); }
+    .pill-warn { background: var(--warn-soft); color: var(--warn); }
+    .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+    .topbar-right {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .body-grid {
+      display: grid;
+      grid-template-columns: 206px 1fr;
+      min-height: 0;
+    }
+    .sidebar {
+      background: var(--sidebar);
+      border-right: 1px solid var(--border);
+      padding: 16px 12px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+    .nav-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .nav-btn {
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text);
+      text-align: left;
+      padding: 10px 12px;
+      border-radius: 10px;
+      cursor: pointer;
+      font-size: 0.9rem;
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      transition: all 0.14s ease;
+    }
+    .nav-btn:hover { background: var(--surface); }
+    .nav-btn.active {
+      background: var(--surface);
+      border-color: var(--border);
+      color: var(--accent);
+    }
+    .nav-count {
+      font-size: 0.72rem;
+      padding: 1px 7px;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      display: none;
+    }
+    .nav-count.show { display: inline-block; }
+    .sidebar-foot {
+      border-top: 1px solid var(--border);
+      padding-top: 12px;
+      font-size: 0.78rem;
+      color: var(--muted);
+      line-height: 1.5;
+    }
+    .sidebar-foot strong {
+      display: block;
+      color: var(--text);
+      margin-bottom: 3px;
+    }
+
+    .main-area {
+      padding: 20px 24px 28px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .tab-pane { display: none; flex-direction: column; gap: 14px; }
+    .tab-pane.active { display: flex; }
+
+    .alert-box {
+      display: none;
+      padding: 12px 16px;
+      border-radius: 10px;
+      font-size: 0.86rem;
+      border: 1px solid var(--warn);
+      background: var(--warn-soft);
+      color: var(--warn);
+    }
+    .alert-box.show { display: block; }
+
+    .update-banner {
+      display: none;
+      background: var(--surface);
+      border: 1px solid var(--accent);
+      border-radius: 12px;
+      padding: 14px 18px;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .update-banner.show { display: flex; }
+    .update-notes {
+      margin: 0;
+      padding: 8px 12px;
+      border-radius: 8px;
+      background: var(--surface-2);
+      color: var(--muted);
+      font-size: 0.82rem;
+      white-space: pre-wrap;
+      max-height: 110px;
+      overflow-y: auto;
+      user-select: text;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px 18px;
+    }
+    .card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 10px;
+      flex-wrap: wrap;
+    }
+    .card-title {
+      margin: 0;
+      font-size: 0.96rem;
+      font-weight: 700;
+    }
+    .sub {
+      margin: 2px 0 0;
+      font-size: 0.82rem;
+      color: var(--muted);
+    }
+
+    .btn {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 8px;
+      padding: 6px 12px;
+      font-size: 0.82rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: opacity 0.14s ease, border-color 0.14s ease;
+    }
+    .btn:hover { border-color: var(--accent); }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .btn-primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #ffffff;
+    }
+    .btn-danger {
+      color: var(--err);
+      border-color: var(--err);
+      background: var(--err-soft);
+    }
+
+    .path-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 9px 12px;
+      flex-wrap: wrap;
+    }
+    .mono {
+      font-family: "Cascadia Code", "Consolas", monospace;
+      font-size: 0.82rem;
+      word-break: break-all;
+      user-select: text;
+    }
+
+    .dropzone {
+      border: 1.5px dashed var(--border);
+      border-radius: 11px;
+      padding: 18px;
+      background: var(--surface-2);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      flex-wrap: wrap;
+      --wails-drop-target: drop;
+    }
+    .dropzone.unlocked {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+    }
+    .dropzone.wails-drop-target-active {
+      border-style: solid;
+      border-color: var(--ok);
+      background: var(--ok-soft);
+    }
+
+    .queue-item {
+      display: grid;
+      grid-template-columns: 40px 1fr auto;
+      gap: 12px;
+      align-items: center;
+      padding: 10px 0;
+      border-bottom: 1px solid var(--border);
+    }
+    .queue-item:last-child { border-bottom: none; padding-bottom: 0; }
+    .kind-badge {
+      width: 40px;
+      height: 40px;
+      border-radius: 9px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-size: 0.72rem;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .kind-badge.video { background: var(--ok-soft); color: var(--ok); }
+    .kind-badge.file { background: var(--surface-2); color: var(--muted); }
+    .progress-track {
+      height: 6px;
+      background: var(--surface-2);
+      border-radius: 999px;
+      overflow: hidden;
+      margin-top: 6px;
+    }
+    .progress-fill {
+      height: 100%;
+      background: var(--accent);
+      border-radius: 999px;
+      transition: width 0.18s ease;
+    }
+    .progress-fill.done { background: var(--ok); }
+    .progress-fill.err { background: var(--err); }
+
+    .qr-grid {
+      display: grid;
+      grid-template-columns: 184px 1fr;
+      gap: 18px;
+      align-items: center;
+    }
+    .qr-frame {
+      width: 184px;
+      height: 184px;
+      background: #ffffff;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .qr-frame img {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+    }
+    .kv-item {
+      padding: 7px 0;
+      border-bottom: 1px solid var(--border);
+    }
+    .kv-item:last-child { border-bottom: none; }
+    .kv-label {
+      font-size: 0.76rem;
+      color: var(--muted);
+      margin-bottom: 2px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .switch-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      padding: 11px 0;
+      border-bottom: 1px solid var(--border);
+    }
+    .switch-row:last-child { border-bottom: none; padding-bottom: 0; }
+    .toggle {
+      width: 44px;
+      height: 24px;
+      border-radius: 999px;
+      background: var(--border);
+      border: none;
+      position: relative;
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: background 0.16s ease;
+    }
+    .toggle::after {
+      content: "";
+      position: absolute;
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      background: #ffffff;
+      top: 3px;
+      left: 3px;
+      transition: transform 0.16s ease;
+    }
+    .toggle.on { background: var(--accent); }
+    .toggle.on::after { transform: translateX(20px); }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.85rem;
+    }
+    th, td {
+      padding: 9px 8px;
+      border-bottom: 1px solid var(--border);
+      text-align: left;
+    }
+    th { color: var(--muted); font-size: 0.78rem; }
+    tr:last-child td { border-bottom: none; }
+
+    .toast {
+      position: fixed;
+      right: 20px;
+      bottom: 20px;
+      background: var(--toast-bg);
+      color: var(--toast-text);
+      border: 1px solid var(--accent);
+      padding: 9px 14px;
+      border-radius: 10px;
+      font-size: 0.84rem;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.2s ease;
+      z-index: 999;
+    }
+    .toast.show { opacity: 1; }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <img src="logo.png" alt="phoneTyping" />
+        <span>phoneTyping</span>
+        <span id="verPill" class="pill">v3.0.0</span>
+      </div>
+      <div class="topbar-right">
+        <span id="connPill" class="pill"><span class="dot"></span><span id="connText">等待手機連線</span></span>
+        <button id="btnTheme" class="btn" type="button">切換深色</button>
+        <button id="btnHideTray" class="btn" type="button" title="縮小至 Windows 系統匣背景常駐">縮至系統匣</button>
+      </div>
+    </header>
+
+    <div class="body-grid">
+      <aside class="sidebar">
+        <nav class="nav-list">
+          <button class="nav-btn active" data-tab="overview" type="button">
+            <span>總覽與配對</span>
+          </button>
+          <button class="nav-btn" data-tab="transfer" type="button">
+            <span>媒體與傳檔</span>
+            <span id="transferNavCount" class="nav-count">0</span>
+          </button>
+          <button class="nav-btn" data-tab="settings" type="button">
+            <span>設定與更新</span>
+          </button>
+        </nav>
+        <div class="sidebar-foot">
+          <strong id="sidebarMode">USB + Wi-Fi 雙通道</strong>
+          <div id="sidebarADB">ADB 偵測中...</div>
+          <div>關閉視窗時自動縮小至系統匣</div>
+        </div>
+      </aside>
+
+      <main class="main-area">
+        <div id="injectWarn" class="alert-box"></div>
+
+        <section id="updateBanner" class="update-banner">
+          <div class="card-head" style="margin-bottom:0;">
+            <strong id="updateBannerTitle">發現新版本</strong>
+            <button id="btnOpenRelease" class="btn btn-primary" type="button">前往下載新版</button>
+          </div>
+          <pre id="updateNotes" class="update-notes"></pre>
+        </section>
+
+        <!-- 分頁 1：總覽與配對 -->
+        <section id="tab-overview" class="tab-pane active">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">掃碼配對手機（WSS 指紋釘選）</h2>
+                <p class="sub">獨立桌面軟體，已不再開啟外部瀏覽器頁面；配對後浮動 IP 變動自動重連</p>
+              </div>
+              <div style="display:flex; gap:8px;">
+                <button id="btnRefreshADB" class="btn" type="button">重整 USB</button>
+                <button id="btnRotateToken" class="btn" type="button">重新產生配對碼</button>
+              </div>
+            </div>
+            <div class="qr-grid">
+              <div class="qr-frame"><img id="qrImg" alt="配對 QR Code" /></div>
+              <div>
+                <div class="kv-item">
+                  <div class="kv-label"><span>電腦名稱 / Device ID</span></div>
+                  <div id="pcInfo" class="mono">-</div>
+                </div>
+                <div class="kv-item">
+                  <div class="kv-label">
+                    <span>區域網位址（已排除虛擬網卡）</span>
+                    <button id="btnCopyIP" class="btn" type="button">複製 IP</button>
+                  </div>
+                  <div id="ipInfo" class="mono">-</div>
+                </div>
+                <div class="kv-item">
+                  <div class="kv-label">
+                    <span>TLS 憑證指紋（SHA-256）</span>
+                    <button id="btnCopyFp" class="btn" type="button">複製指紋</button>
+                  </div>
+                  <div id="fpInfo" class="mono">-</div>
+                </div>
+                <div class="kv-item">
+                  <div class="kv-label">
+                    <span>配對 Token</span>
+                    <button id="btnCopyToken" class="btn" type="button">複製配對碼</button>
+                  </div>
+                  <div id="tokenInfo" class="mono">-</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h2 class="card-title">已信任手機管理</h2>
+            </div>
+            <table>
+              <thead>
+                <tr><th>裝置名稱</th><th>Client ID</th><th>最後通道</th><th>最後連線</th><th>操作</th></tr>
+              </thead>
+              <tbody id="trustedBody">
+                <tr><td colspan="5" style="color:var(--muted);">尚無已配對裝置</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- 分頁 2：媒體與傳檔 -->
+        <section id="tab-transfer" class="tab-pane">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">電腦接收資料夾（手機 → 電腦・預設開啟）</h2>
+                <p class="sub">原畫質零壓縮儲存；修改路徑後永久保留於本機設定，版本更新絕不回復預設</p>
+              </div>
+            </div>
+            <div class="path-bar">
+              <span id="receiveDirText" class="mono">-</span>
+              <div style="display:flex; gap:8px;">
+                <button id="btnChooseDir" class="btn" type="button">變更資料夾</button>
+                <button id="btnOpenDir" class="btn btn-primary" type="button">開啟資料夾</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">即時傳輸佇列與近期紀錄</h2>
+                <p class="sub">2 MB 分塊串流 + SHA-256 完整性驗證，傳檔期間不影響手機即時打字</p>
+              </div>
+              <button id="btnClearTransfers" class="btn" type="button">清除已完成</button>
+            </div>
+            <div id="transferList">
+              <div class="sub">目前沒有傳輸項目</div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">傳送檔案至手機（電腦 → 手機）</h2>
+                <p id="pcSendSub" class="sub">此方向預設關閉，請至「設定與更新」與手機端同步啟用</p>
+              </div>
+            </div>
+            <div id="dropLocked" class="dropzone">
+              <div>
+                <div style="font-weight:700; font-size:0.9rem;">電腦傳送至手機預設為關閉</div>
+                <div class="sub">需於電腦「設定與更新」與手機設定同時開啟，才會啟用零拷貝拖放與選檔傳送。</div>
+              </div>
+              <button id="btnGoSettings" class="btn" type="button">前往設定開啟</button>
+            </div>
+            <div id="dropUnlocked" class="dropzone unlocked" style="display:none;">
+              <div>
+                <div style="font-weight:700; font-size:0.92rem; color:var(--accent);">直接拖放照片、影片或檔案至此視窗傳送至手機</div>
+                <div id="phoneReceiveHint" class="sub">等待確認手機端接收設定狀態...</div>
+              </div>
+              <button id="btnPickSendFiles" class="btn btn-primary" type="button">選擇檔案傳送</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- 分頁 3：設定與更新 -->
+        <section id="tab-settings" class="tab-pane">
+          <div class="card">
+            <div class="card-head">
+              <h2 class="card-title">傳輸與連線安全設定</h2>
+            </div>
+            <div class="switch-row">
+              <div>
+                <div style="font-weight:600; font-size:0.9rem;">啟用「電腦傳送至手機」（雙向傳檔）</div>
+                <div class="sub">預設關閉；開啟後仍需手機端在設定中開啟「允許接收來自電腦的檔案」</div>
+              </div>
+              <button id="swAllowPC2Phone" class="toggle" type="button" role="switch" aria-checked="false"></button>
+            </div>
+            <div class="switch-row">
+              <div>
+                <div style="font-weight:600; font-size:0.9rem;">依媒體類型自動分資料夾（Photos / Videos / Files）</div>
+                <div class="sub">預設關閉，所有接收檔案直接存放在所選資料夾同層</div>
+              </div>
+              <button id="swOrganizeByType" class="toggle" type="button" role="switch" aria-checked="false"></button>
+            </div>
+            <div class="switch-row">
+              <div>
+                <div style="font-weight:600; font-size:0.9rem;">僅 USB 有線模式（關閉區域網監聽）</div>
+                <div class="sub">僅綁定 127.0.0.1:17890，文字輸入與媒體傳檔皆僅透過 USB 連線</div>
+              </div>
+              <button id="swUSBOnly" class="toggle" type="button" role="switch" aria-checked="false"></button>
+            </div>
+            <div class="switch-row">
+              <div>
+                <div style="font-weight:600; font-size:0.9rem;">Windows 開機自動啟動</div>
+                <div class="sub">開機後常駐系統匣，隨時待命接收連線</div>
+              </div>
+              <button id="swAutostart" class="toggle" type="button" role="switch" aria-checked="false"></button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">軟體版本與更新</h2>
+                <p id="updateSummary" class="sub">目前版本：載入中...</p>
+              </div>
+              <div style="display:flex; gap:8px;">
+                <button id="btnCheckUpdate" class="btn btn-primary" type="button">檢查更新</button>
+                <button id="btnReleasesPage" class="btn" type="button">檢視 GitHub Releases</button>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    let currentState = null;
+    let toastTimer = null;
+
+    function api() {
+      return window.go && window.go.desktop && window.go.desktop.App;
+    }
+
+    function showToast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.remove('show'), 2600);
+    }
+
+    function formatBytes(bytes) {
+      const n = Number(bytes || 0);
+      if (n < 1024) return n + ' B';
+      if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+      if (n < 1024 * 1024 * 1024) return (n / (1024 * 1024)).toFixed(1) + ' MB';
+      return (n / (1024 * 1024 * 1024)).toFixed(2) + ' GB';
+    }
+
+    function formatStateZh(st) {
+      switch (st) {
+        case 'queued': return '等待確認';
+        case 'transferring': return '傳輸中';
+        case 'verifying': return '校驗 SHA-256';
+        case 'completed': return '已完成';
+        case 'cancelled': return '已取消';
+        case 'failed': return '失敗';
+        default: return st || '-';
+      }
+    }
+
+    function formatTransferErrorZh(rawErr) {
+      const code = String(rawErr || '');
+      if (code.includes('pc_to_phone_disabled')) return '電腦傳送至手機預設為關閉，請先至「設定與更新」啟用';
+      if (code.includes('phone_receive_disabled')) return '手機端尚未在設定開啟「允許接收來自電腦的檔案」';
+      if (code.includes('no_connected_phone') || code.includes('target_phone_not_connected')) return '目前沒有已連線的手機';
+      if (code.includes('file_too_large')) return '檔案大小超過上限（4 GB）';
+      if (code.includes('insufficient_disk_space')) return '電腦磁碟剩餘空間不足';
+      if (code.includes('receive_dir_unavailable')) return '自訂接收資料夾無法存取，請確認磁碟狀態';
+      if (code.includes('checksum_mismatch')) return 'SHA-256 校驗失敗，已刪除損毀檔案';
+      if (code.includes('ticket_expired')) return '傳輸逾時已自動取消';
+      if (code.includes('user_declined')) return '手機端已拒絕接收';
+      return '傳輸失敗，請重試';
+    }
+
+    function formatUpdateErrorZh(rawErr) {
+      const code = String(rawErr || '');
+      if (code.includes('403') || code.includes('429')) return 'GitHub API 存取達上限，請稍後再試';
+      if (code.includes('request_failed') || code.includes('timeout')) return '無法連線至 GitHub 更新伺服器';
+      if (code.includes('disallowed_redirect')) return '已阻擋不受信任的重導向';
+      return '檢查更新時發生異常，請稍後再試';
+    }
+
+    function switchTab(tabName) {
+      document.querySelectorAll('.nav-btn').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.tab === tabName);
+      });
+      document.querySelectorAll('.tab-pane').forEach(pane => {
+        pane.classList.toggle('active', pane.id === 'tab-' + tabName);
+      });
+    }
+
+    function setToggle(el, on) {
+      el.classList.toggle('on', Boolean(on));
+      el.setAttribute('aria-checked', String(Boolean(on)));
+    }
+
+    function renderState(st) {
+      if (!st) return;
+      currentState = st;
+
+      const theme = st.theme === 'dark' ? 'dark' : 'light';
+      document.documentElement.dataset.theme = theme;
+      document.getElementById('btnTheme').textContent = theme === 'dark' ? '切換暖米淺色' : '切換深色';
+      document.getElementById('verPill').textContent = 'v' + (st.server_version || '3.0.0');
+
+      // Connection pill
+      const connPill = document.getElementById('connPill');
+      const connText = document.getElementById('connText');
+      const active = st.active_clients || [];
+      if (active.length > 0) {
+        const first = active[0];
+        const ch = String(first.channel || '').toUpperCase() === 'USB' ? 'USB 有線' : 'Wi-Fi 區網';
+        connPill.className = 'pill pill-ok';
+        connText.textContent = (first.client_name || '手機') + ' · ' + ch;
+      } else {
+        connPill.className = 'pill';
+        connText.textContent = '等待手機連線';
+      }
+
+      document.getElementById('sidebarMode').textContent = st.usb_only ? '僅 USB 有線模式' : 'USB + Wi-Fi 雙通道';
+      const adb = st.adb || {};
+      const rev = adb.reversed_serials || [];
+      if (!adb.available) {
+        document.getElementById('sidebarADB').textContent = '未偵測到 adb.exe';
+      } else if (rev.length > 0) {
+        document.getElementById('sidebarADB').textContent = 'USB 轉發已就緒（' + rev.length + ' 台）';
+      } else {
+        document.getElementById('sidebarADB').textContent = '等待 USB 插線偵測';
+      }
+
+      // Inject warning
+      const warnBox = document.getElementById('injectWarn');
+      if (st.last_inject_error) {
+        warnBox.classList.add('show');
+        warnBox.textContent = '輸入注入警告（可能因前景視窗為系統管理員權限受 Windows UIPI 限制）：' + st.last_inject_error;
+      } else {
+        warnBox.classList.remove('show');
+      }
+
+      // Pairing info
+      const p = st.pairing || {};
+      if (st.qr_data_url) {
+        document.getElementById('qrImg').src = st.qr_data_url;
+      }
+      document.getElementById('pcInfo').textContent = (p.pc_name || '-') + ' / ' + (p.device_id || '-');
+      document.getElementById('ipInfo').textContent = ((p.ips && p.ips.length) ? p.ips.join(', ') : '未偵測到區網 IP') + ' : ' + (p.port || 17890);
+      document.getElementById('fpInfo').textContent = p.cert_sha256 || '-';
+      document.getElementById('tokenInfo').textContent = p.token || '-';
+
+      // Trusted devices
+      const tbody = document.getElementById('trustedBody');
+      tbody.replaceChildren();
+      const trusted = st.trusted_devices || [];
+      if (trusted.length === 0) {
+        const tr = document.createElement('tr');
+        const td = document.createElement('td');
+        td.colSpan = 5;
+        td.style.color = 'var(--muted)';
+        td.textContent = '尚無已配對裝置';
+        tr.appendChild(td);
+        tbody.appendChild(tr);
+      } else {
+        for (const d of trusted) {
+          const tr = document.createElement('tr');
+          const c1 = document.createElement('td'); c1.textContent = d.client_name || ''; tr.appendChild(c1);
+          const c2 = document.createElement('td'); c2.className = 'mono'; c2.textContent = d.client_id || ''; tr.appendChild(c2);
+          const c3 = document.createElement('td'); c3.textContent = String(d.last_channel || '-').toUpperCase(); tr.appendChild(c3);
+          const c4 = document.createElement('td'); c4.textContent = d.last_seen_at ? String(d.last_seen_at).replace('T', ' ').replace('Z', '') : '-'; tr.appendChild(c4);
+          const c5 = document.createElement('td');
+          const btn = document.createElement('button');
+          btn.className = 'btn btn-danger';
+          btn.textContent = '撤銷授權';
+          btn.addEventListener('click', async () => {
+            try {
+              await api().RevokeDevice(d.client_id);
+              showToast('已撤銷裝置授權');
+              await refreshState();
+            } catch (e) {
+              showToast('撤銷失敗');
+            }
+          });
+          c5.appendChild(btn);
+          tr.appendChild(c5);
+          tbody.appendChild(tr);
+        }
+      }
+
+      // Transfer policy & receive dir
+      const tp = st.transfer_policy || {};
+      document.getElementById('receiveDirText').textContent = tp.receive_dir || '-';
+      setToggle(document.getElementById('swAllowPC2Phone'), tp.allow_pc_to_phone);
+      setToggle(document.getElementById('swOrganizeByType'), tp.organize_by_type);
+      setToggle(document.getElementById('swUSBOnly'), st.usb_only);
+      setToggle(document.getElementById('swAutostart'), st.autostart);
+
+      const allowPC2Phone = Boolean(tp.allow_pc_to_phone);
+      document.getElementById('dropLocked').style.display = allowPC2Phone ? 'none' : 'flex';
+      document.getElementById('dropUnlocked').style.display = allowPC2Phone ? 'flex' : 'none';
+      document.getElementById('pcSendSub').textContent = allowPC2Phone
+        ? '已於電腦端啟用；零拷貝直接串流本機原檔給手機'
+        : '此方向預設關閉，請至「設定與更新」與手機端同步啟用';
+
+      const phoneHint = document.getElementById('phoneReceiveHint');
+      if (active.length === 0) {
+        phoneHint.textContent = '目前尚未連線手機，連線後即可拖放或選檔傳送';
+      } else if (st.phone_accepts_pc) {
+        phoneHint.textContent = '手機端已開啟接收開關，可立即拖放或點擊選擇檔案傳送';
+      } else {
+        phoneHint.textContent = '提醒：手機端尚未在「設定 → 媒體與檔案傳輸」開啟「允許接收來自電腦的檔案」';
+      }
+
+      // Transfer items list
+      const items = st.transfer_items || [];
+      const activeCount = items.filter(x => x.state === 'queued' || x.state === 'transferring' || x.state === 'verifying').length;
+      const navBadge = document.getElementById('transferNavCount');
+      navBadge.textContent = String(activeCount);
+      navBadge.classList.toggle('show', activeCount > 0);
+
+      const listEl = document.getElementById('transferList');
+      listEl.replaceChildren();
+      if (items.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'sub';
+        empty.textContent = '目前沒有傳輸項目';
+        listEl.appendChild(empty);
+      } else {
+        for (const it of items) {
+          const row = document.createElement('div');
+          row.className = 'queue-item';
+
+          const badge = document.createElement('div');
+          badge.className = 'kind-badge ' + (it.kind || 'file');
+          badge.textContent = it.kind === 'photo' ? '照片' : (it.kind === 'video' ? '影片' : '檔案');
+          row.appendChild(badge);
+
+          const mid = document.createElement('div');
+          const topLine = document.createElement('div');
+          topLine.style.display = 'flex';
+          topLine.style.justifyContent = 'space-between';
+          topLine.style.gap = '8px';
+          topLine.style.fontSize = '0.86rem';
+          topLine.style.fontWeight = '600';
+
+          const nameSpan = document.createElement('span');
+          nameSpan.textContent = it.name || '-';
+          const pct = it.total_bytes > 0 ? Math.min(100, Math.round((it.bytes_done / it.total_bytes) * 100)) : (it.state === 'completed' ? 100 : 0);
+          const statusSpan = document.createElement('span');
+          statusSpan.style.color = it.state === 'completed' ? 'var(--ok)' : (it.state === 'failed' ? 'var(--err)' : 'var(--accent)');
+          statusSpan.textContent = formatStateZh(it.state) + (it.state === 'transferring' ? ' · ' + pct + '%' : '');
+          topLine.appendChild(nameSpan);
+          topLine.appendChild(statusSpan);
+          mid.appendChild(topLine);
+
+          const meta = document.createElement('div');
+          meta.className = 'sub';
+          const dirLabel = it.direction === 'pc_to_phone' ? '電腦 → 手機' : '手機 → 電腦';
+          meta.textContent = dirLabel + ' · ' + formatBytes(it.bytes_done) + ' / ' + formatBytes(it.total_bytes) + (it.error_code ? ' · ' + formatTransferErrorZh(it.error_code) : '');
+          mid.appendChild(meta);
+
+          const track = document.createElement('div');
+          track.className = 'progress-track';
+          const fill = document.createElement('div');
+          fill.className = 'progress-fill' + (it.state === 'completed' ? ' done' : (it.state === 'failed' ? ' err' : ''));
+          fill.style.width = pct + '%';
+          track.appendChild(fill);
+          mid.appendChild(track);
+          row.appendChild(mid);
+
+          const actBtn = document.createElement('button');
+          actBtn.className = 'btn';
+          if (it.state === 'queued' || it.state === 'transferring' || it.state === 'verifying') {
+            actBtn.textContent = '取消';
+            actBtn.addEventListener('click', async () => {
+              await api().CancelTransfer(it.transfer_id);
+              showToast('已取消傳輸');
+              await refreshState();
+            });
+          } else if (it.state === 'completed' && it.saved_path) {
+            actBtn.textContent = '顯示檔案';
+            actBtn.addEventListener('click', async () => {
+              try {
+                await api().RevealFileInExplorer(it.transfer_id);
+              } catch (_) {
+                showToast('找不到該檔案，可能已被移動或刪除');
+              }
+            });
+          } else {
+            actBtn.textContent = formatStateZh(it.state);
+            actBtn.disabled = true;
+          }
+          row.appendChild(actBtn);
+          listEl.appendChild(row);
+        }
+      }
+
+      // Update status
+      const upd = st.update || {};
+      const banner = document.getElementById('updateBanner');
+      const summary = document.getElementById('updateSummary');
+      const curVer = upd.current_version || st.server_version || '3.0.0';
+      if (upd.update_available && upd.latest_version) {
+        banner.classList.add('show');
+        document.getElementById('updateBannerTitle').textContent = '發現新版本 v' + upd.latest_version + '（目前為 v' + curVer + '）';
+        const notes = document.getElementById('updateNotes');
+        notes.style.display = upd.release_notes ? 'block' : 'none';
+        notes.textContent = upd.release_notes || '';
+        summary.textContent = '目前版本：v' + curVer + '（有新版本 v' + upd.latest_version + ' 可供下載）';
+      } else {
+        banner.classList.remove('show');
+        if (upd.error) {
+          summary.textContent = '目前版本：v' + curVer + '（上次檢查失敗：' + formatUpdateErrorZh(upd.error) + '）';
+        } else if (upd.checked_at) {
+          summary.textContent = '目前版本：v' + curVer + '（已是最新版本）';
+        } else {
+          summary.textContent = '目前版本：v' + curVer + '（尚未檢查更新）';
+        }
+      }
+    }
+
+    async function refreshState() {
+      const a = api();
+      if (!a) return;
+      try {
+        const st = await a.GetDashboardState();
+        renderState(st);
+      } catch (_) {}
+    }
+
+    async function copyText(val, label) {
+      if (!val) return;
+      try {
+        await navigator.clipboard.writeText(val);
+        showToast('已複製 ' + label);
+      } catch (_) {
+        showToast('複製失敗');
+      }
+    }
+
+    document.querySelectorAll('.nav-btn').forEach(btn => {
+      btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+    });
+    document.getElementById('btnGoSettings').addEventListener('click', () => switchTab('settings'));
+    document.getElementById('btnHideTray').addEventListener('click', () => api() && api().HideToTray());
+    document.getElementById('btnTheme').addEventListener('click', async () => {
+      const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+      await api().SetTheme(next);
+      showToast(next === 'dark' ? '已切換為深色模式' : '已切換為暖米淺色模式');
+      await refreshState();
+    });
+    document.getElementById('btnRefreshADB').addEventListener('click', async () => {
+      await api().RefreshADB();
+      showToast('已觸發 USB 裝置重新偵測');
+      setTimeout(refreshState, 500);
+    });
+    document.getElementById('btnRotateToken').addEventListener('click', async () => {
+      await api().RotatePairingToken();
+      showToast('已產生全新配對碼與 QR Code');
+      await refreshState();
+    });
+    document.getElementById('btnCopyIP').addEventListener('click', () => {
+      const ips = currentState && currentState.pairing && currentState.pairing.ips;
+      copyText((ips || []).join(', '), '區域網 IP');
+    });
+    document.getElementById('btnCopyFp').addEventListener('click', () => {
+      copyText(currentState && currentState.pairing && currentState.pairing.cert_sha256, '憑證指紋');
+    });
+    document.getElementById('btnCopyToken').addEventListener('click', () => {
+      copyText(currentState && currentState.pairing && currentState.pairing.token, '配對碼');
+    });
+
+    document.getElementById('btnChooseDir').addEventListener('click', async () => {
+      try {
+        const dir = await api().ChooseReceiveDir();
+        if (dir) {
+          showToast('已更新接收資料夾並同步至手機');
+          await refreshState();
+        }
+      } catch (e) {
+        showToast('變更資料夾失敗');
+      }
+    });
+    document.getElementById('btnOpenDir').addEventListener('click', async () => {
+      try {
+        await api().OpenReceiveDir();
+      } catch (e) {
+        showToast('自訂接收資料夾目前無法存取，請確認磁碟或重新指定');
+      }
+    });
+    document.getElementById('btnClearTransfers').addEventListener('click', async () => {
+      await api().ClearCompletedTransfers();
+      await refreshState();
+    });
+    document.getElementById('btnPickSendFiles').addEventListener('click', async () => {
+      try {
+        const count = await api().PickAndSendFilesToPhone('');
+        if (count > 0) {
+          showToast('已傳送 ' + count + ' 個檔案請求至手機');
+          await refreshState();
+        }
+      } catch (e) {
+        showToast(formatTransferErrorZh(e));
+      }
+    });
+
+    document.getElementById('swAllowPC2Phone').addEventListener('click', async () => {
+      const next = !(currentState && currentState.transfer_policy && currentState.transfer_policy.allow_pc_to_phone);
+      await api().SetAllowPCToPhone(next);
+      showToast(next ? '已啟用電腦傳送至手機（請同時確認手機端設定）' : '已關閉電腦傳送至手機');
+      await refreshState();
+    });
+    document.getElementById('swOrganizeByType').addEventListener('click', async () => {
+      const next = !(currentState && currentState.transfer_policy && currentState.transfer_policy.organize_by_type);
+      await api().SetOrganizeByType(next);
+      showToast(next ? '已開啟依媒體類型自動分資料夾' : '已切換為同層直接儲存');
+      await refreshState();
+    });
+    document.getElementById('swUSBOnly').addEventListener('click', async () => {
+      const next = !(currentState && currentState.usb_only);
+      await api().SetUSBOnly(next);
+      showToast(next ? '已切換為僅 USB 有線模式' : '已切換為 USB + Wi-Fi 雙通道');
+      await refreshState();
+    });
+    document.getElementById('swAutostart').addEventListener('click', async () => {
+      const next = !(currentState && currentState.autostart);
+      await api().SetAutostart(next);
+      showToast(next ? '已開啟 Windows 開機自動啟動' : '已關閉開機自動啟動');
+      await refreshState();
+    });
+
+    document.getElementById('btnCheckUpdate').addEventListener('click', async () => {
+      const btn = document.getElementById('btnCheckUpdate');
+      btn.disabled = true;
+      btn.textContent = '檢查中...';
+      try {
+        const upd = await api().CheckUpdateNow();
+        if (upd.error) {
+          showToast(formatUpdateErrorZh(upd.error));
+        } else if (upd.update_available) {
+          showToast('發現新版本 v' + upd.latest_version);
+        } else {
+          showToast('目前已經是最新版本');
+        }
+        await refreshState();
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '檢查更新';
+      }
+    });
+    document.getElementById('btnOpenRelease').addEventListener('click', () => {
+      const u = currentState && currentState.update && currentState.update.release_url;
+      api() && api().OpenReleaseURL(u || '');
+    });
+    document.getElementById('btnReleasesPage').addEventListener('click', () => {
+      const u = currentState && currentState.update && currentState.update.release_url;
+      api() && api().OpenReleaseURL(u || '');
+    });
+
+    if (window.runtime && window.runtime.EventsOn) {
+      window.runtime.EventsOn('desktop:state-changed', () => refreshState());
+      window.runtime.EventsOn('desktop:drop-result', (ev) => {
+        if (ev && ev.message) showToast(ev.message);
+        refreshState();
+      });
+    }
+
+    refreshState();
+    setInterval(refreshState, 3000);
+  </script>
+</body>
+</html>

@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'core/app_theme.dart';
 import 'core/connection_manager.dart';
 import 'core/storage_service.dart';
+import 'core/transfer_service.dart';
 import 'core/update_service.dart';
 import 'features/home/home_page.dart';
 import 'service/background_monitor.dart';
@@ -26,13 +27,21 @@ Future<void> main() async {
   final backgroundEnabled = storageService.loadBackgroundMonitorEnabled();
   final initialShowShortcutPanel = storageService.loadShowShortcutPanel();
   final initialThemePreference = storageService.loadThemePreference();
+  final initialAllowReceiveFromPc = storageService.loadAllowReceiveFromPc();
+  final initialLastKnownPcReceiveDir = storageService
+      .loadLastKnownPcReceiveDir();
 
   final connectionManager = ConnectionManager(
     clientId: clientId,
     initialPairedPc: initialPc,
     initialChannelPreference: initialPref,
+    initialAllowReceiveFromPc: initialAllowReceiveFromPc,
+    initialLastKnownPcReceiveDir: initialLastKnownPcReceiveDir,
     onPairedPcUpdated: (updatedPc) async {
       await storageService.savePairedPc(updatedPc);
+    },
+    onPcReceiveDirUpdated: (receiveDir) async {
+      await storageService.saveLastKnownPcReceiveDir(receiveDir);
     },
   );
 
@@ -48,6 +57,13 @@ Future<void> main() async {
     unawaited(connectionManager.connect());
   }
 
+  final transferService = TransferService(
+    connectionManager: connectionManager,
+    storageService: storageService,
+    backgroundMonitor: backgroundMonitor,
+  );
+  unawaited(transferService.initialize());
+
   final updateService = UpdateService(storageService: storageService);
   unawaited(updateService.runStartupCheck());
 
@@ -57,6 +73,7 @@ Future<void> main() async {
       connectionManager: connectionManager,
       backgroundMonitor: backgroundMonitor,
       updateService: updateService,
+      transferService: transferService,
       initialShowShortcutPanel: initialShowShortcutPanel,
       initialThemePreference: initialThemePreference,
     ),
@@ -76,6 +93,7 @@ class PhoneTypingApp extends StatefulWidget {
     required this.connectionManager,
     required this.backgroundMonitor,
     this.updateService,
+    this.transferService,
     this.initialShowShortcutPanel,
     this.initialThemePreference,
   });
@@ -84,6 +102,7 @@ class PhoneTypingApp extends StatefulWidget {
   final ConnectionManager connectionManager;
   final BackgroundMonitor backgroundMonitor;
   final UpdateService? updateService;
+  final TransferService? transferService;
   final bool? initialShowShortcutPanel;
   final AppThemePreference? initialThemePreference;
 
@@ -125,6 +144,7 @@ class _PhoneTypingAppState extends State<PhoneTypingApp> {
           connectionManager: widget.connectionManager,
           backgroundMonitor: widget.backgroundMonitor,
           updateService: widget.updateService,
+          transferService: widget.transferService,
           initialShowShortcutPanel: widget.initialShowShortcutPanel,
           themePreference: _themePreference,
           onThemePreferenceChanged: _handleThemePreferenceChanged,

@@ -19,14 +19,19 @@ func TestFormatAutostartCommand(t *testing.T) {
 func TestDispatchMenuCommands(t *testing.T) {
 	var wg sync.WaitGroup
 	opened := false
+	openedFolder := false
 	toggledUSB := false
 	refreshedADB := false
 	checkedUpdate := false
 
-	wg.Add(4)
+	wg.Add(5)
 	icon := NewTrayIcon(Callbacks{
 		OnOpenUI: func() {
 			opened = true
+			wg.Done()
+		},
+		OnOpenFolder: func() {
+			openedFolder = true
 			wg.Done()
 		},
 		OnToggleUSBOnly: func() {
@@ -44,13 +49,15 @@ func TestDispatchMenuCommands(t *testing.T) {
 	})
 
 	icon.dispatchMenuCommand(menuOpenUI)
+	icon.dispatchMenuCommand(menuOpenFolder)
 	icon.dispatchMenuCommand(menuToggleUSBOnly)
 	icon.dispatchMenuCommand(menuRefreshADB)
 	icon.dispatchMenuCommand(menuCheckUpdate)
 	wg.Wait()
 
-	if !opened || !toggledUSB || !refreshedADB || !checkedUpdate {
-		t.Fatalf("expected all callbacks invoked, got opened=%v usb=%v adb=%v update=%v", opened, toggledUSB, refreshedADB, checkedUpdate)
+	if !opened || !openedFolder || !toggledUSB || !refreshedADB || !checkedUpdate {
+		t.Fatalf("expected all callbacks invoked, got opened=%v folder=%v usb=%v adb=%v update=%v",
+			opened, openedFolder, toggledUSB, refreshedADB, checkedUpdate)
 	}
 }
 

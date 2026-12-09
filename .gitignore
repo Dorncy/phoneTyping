@@ -17,7 +17,7 @@ config.local.json
 .env.*
 
 # Release output bundle
-dist/
+/dist/
 
 # Go (pc-agent)
 pc-agent/bin/

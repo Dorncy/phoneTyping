@@ -396,4 +396,52 @@ class BackgroundMonitor {
       );
     }
   }
+
+  /**
+   * Displays active media/file transfer progress in the foreground notification.
+   */
+  Future<void> updateTransferProgress({
+    required String fileName,
+    required int bytesDone,
+    required int totalBytes,
+    required TransferDirection direction,
+  }) async {
+    if (!_enabled) {
+      return;
+    }
+    final pct = totalBytes > 0
+        ? ((bytesDone * 100) ~/ totalBytes).clamp(0, 100)
+        : 0;
+    final dirLabel = direction == TransferDirection.phoneToPc
+        ? '傳送至電腦'
+        : '接收自電腦';
+    final content = MonitorNotificationContent(
+      title: 'phoneTyping - $dirLabel ($pct%)',
+      text: fileName,
+    );
+    if (_lastContent == content) {
+      return;
+    }
+    _lastContent = content;
+    if (!_driver.isSupportedPlatform) {
+      return;
+    }
+    try {
+      if (await _driver.isRunning()) {
+        await _driver.updateService(content);
+      }
+    } catch (error) {
+      developer.log(
+        'Failed to update transfer notification: $error',
+        name: 'phoneTyping.bg',
+      );
+    }
+  }
+
+  /**
+   * Restores the standard connection status notification after transfer finishes.
+   */
+  Future<void> clearTransferProgress(ConnectionSnapshot snapshot) async {
+    await syncWithSnapshot(snapshot);
+  }
 }

@@ -46,7 +46,7 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
         }
     }
     if ([string]::IsNullOrWhiteSpace($Version)) {
-        $Version = '2.0.0'
+        $Version = '3.0.0'
     }
 }
 $Version = $Version -replace '^[vV]', ''
@@ -104,11 +104,11 @@ if (-not $SkipPC) {
             Write-Output '[OK] Go vet and tests passed'
         }
 
-        Write-Output "[INFO] Building slim Windows pc-agent v$Version (CGO_ENABLED=0, stripped symbols)..."
+        Write-Output "[INFO] Building slim Windows standalone desktop app v$Version (Wails v2, CGO_ENABLED=0, stripped symbols)..."
         $outExe = Join-Path $root 'pc-agent\bin\phoneTyping.exe'
         New-Item -ItemType Directory -Force -Path (Split-Path -Parent $outExe) | Out-Null
         $ldflags = "-H windowsgui -s -w -X phonetyping/pc-agent/internal/version.Version=$Version"
-        & $goExe build -trimpath -ldflags $ldflags -o $outExe .\cmd\agent
+        & $goExe build -tags 'desktop,production' -trimpath -ldflags $ldflags -o $outExe .\cmd\agent
         if ($LASTEXITCODE -ne 0) {
             throw 'Go build failed'
         }

@@ -17,6 +17,7 @@ import (
 
 	"phonetyping/pc-agent/internal/auth"
 	"phonetyping/pc-agent/internal/protocol"
+	"phonetyping/pc-agent/internal/transfer"
 	"phonetyping/pc-agent/internal/version"
 )
 
@@ -30,11 +31,12 @@ const (
  * ActiveClient describes an authenticated WebSocket client currently connected.
  */
 type ActiveClient struct {
-	ClientID    string    `json:"client_id"`
-	ClientName  string    `json:"client_name"`
-	Channel     string    `json:"channel"`
-	RemoteAddr  string    `json:"remote_addr"`
-	ConnectedAt time.Time `json:"connected_at"`
+	ClientID           string    `json:"client_id"`
+	ClientName         string    `json:"client_name"`
+	Channel            string    `json:"channel"`
+	RemoteAddr         string    `json:"remote_addr"`
+	ConnectedAt        time.Time `json:"connected_at"`
+	AllowReceiveFromPC bool      `json:"allow_receive_from_pc"`
 }
 
 /**
@@ -63,6 +65,8 @@ type WSSServer struct {
 	clients         map[string]*clientSession
 	lastError       string
 	lastInjectError string
+	transferMgr     *transfer.Manager
+	onStateChange   func()
 }
 
 type clientSession struct {
@@ -103,6 +107,33 @@ func NewWSSServer(authMgr *auth.Manager, inj TextInjector, dedup *protocol.Dedup
 }
 
 /**
+ * SetTransferManager attaches the media/file transfer manager to the shared TLS 17890 server.
+ */
+func (s *WSSServer) SetTransferManager(mgr *transfer.Manager) {
+	s.mu.Lock()
+	s.transferMgr = mgr
+	s.mu.Unlock()
+}
+
+/**
+ * SetOnStateChange registers an optional callback invoked when client connection or policy state changes.
+ */
+func (s *WSSServer) SetOnStateChange(fn func()) {
+	s.mu.Lock()
+	s.onStateChange = fn
+	s.mu.Unlock()
+}
+
+func (s *WSSServer) notifyStateChange() {
+	s.mu.RLock()
+	fn := s.onStateChange
+	s.mu.RUnlock()
+	if fn != nil {
+		go fn()
+	}
+}
+
+/**
  * Start begins listening for TLS WebSocket connections on either 127.0.0.1 (USB-only)
  * or 0.0.0.0 (USB + Wi-Fi).
  */
@@ -127,6 +158,16 @@ func (s *WSSServer) Start() error {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/ws", s.handleWS)
+	mux.HandleFunc("/api/v1/transfer/", func(w http.ResponseWriter, r *http.Request) {
+		s.mu.RLock()
+		mgr := s.transferMgr
+		s.mu.RUnlock()
+		if mgr == nil {
+			http.Error(w, "transfer_unavailable", http.StatusNotFound)
+			return
+		}
+		transfer.NewHTTPHandler(mgr, s.authMgr).ServeHTTP(w, r)
+	})
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"status":"ok"}`))
@@ -318,11 +359,12 @@ func (s *WSSServer) handleWS(w http.ResponseWriter, r *http.Request) {
 	}
 
 	sess.info = ActiveClient{
-		ClientID:    dev.ClientID,
-		ClientName:  dev.ClientName,
-		Channel:     authReq.Channel,
-		RemoteAddr:  r.RemoteAddr,
-		ConnectedAt: time.Now().UTC(),
+		ClientID:           dev.ClientID,
+		ClientName:         dev.ClientName,
+		Channel:            authReq.Channel,
+		RemoteAddr:         r.RemoteAddr,
+		ConnectedAt:        time.Now().UTC(),
+		AllowReceiveFromPC: authReq.AllowReceiveFromPC,
 	}
 
 	s.mu.Lock()
@@ -330,7 +372,9 @@ func (s *WSSServer) handleWS(w http.ResponseWriter, r *http.Request) {
 		_ = prev.conn.Close()
 	}
 	s.clients[dev.ClientID] = sess
+	mgr := s.transferMgr
 	s.mu.Unlock()
+	s.notifyStateChange()
 
 	defer func() {
 		s.mu.Lock()
@@ -338,14 +382,22 @@ func (s *WSSServer) handleWS(w http.ResponseWriter, r *http.Request) {
 			delete(s.clients, dev.ClientID)
 		}
 		s.mu.Unlock()
+		s.notifyStateChange()
 		log.Printf("client disconnected: id=%s channel=%s", dev.ClientID, authReq.Channel)
 	}()
 
-	okEnv, _ := protocol.NewEnvelope(protocol.TypeAuthOK, authEnv.MsgID, time.Now().UnixMilli(), protocol.AuthOKPayload{
+	authOKPayload := protocol.AuthOKPayload{
 		DeviceID:      s.authMgr.DeviceID(),
 		PCName:        s.authMgr.PCName(),
 		ServerVersion: version.Version,
-	})
+		Channel:       authReq.Channel,
+	}
+	if mgr != nil {
+		tp := mgr.ProtocolPolicy()
+		authOKPayload.Capabilities = []string{protocol.CapabilityMediaTransferV1}
+		authOKPayload.TransferPolicy = &tp
+	}
+	okEnv, _ := protocol.NewEnvelope(protocol.TypeAuthOK, authEnv.MsgID, time.Now().UnixMilli(), authOKPayload)
 	if err := sess.sendJSON(okEnv); err != nil {
 		return
 	}
@@ -433,9 +485,137 @@ func (s *WSSServer) handleAuthenticatedMessage(sess *clientSession, env protocol
 		_ = s.sendAck(sess, env.MsgID, protocol.AckOK, "", "")
 		return
 
+	case protocol.TypeTransferPolicySync:
+		var syncPayload protocol.TransferPolicySyncPayload
+		if err := json.Unmarshal(env.Payload, &syncPayload); err != nil {
+			_ = s.sendAck(sess, env.MsgID, protocol.AckError, "invalid_payload", err.Error())
+			return
+		}
+		if syncPayload.AllowReceiveFromPC != nil {
+			s.mu.Lock()
+			if active, ok := s.clients[sess.info.ClientID]; ok && active == sess {
+				active.info.AllowReceiveFromPC = *syncPayload.AllowReceiveFromPC
+			}
+			s.mu.Unlock()
+			s.notifyStateChange()
+		}
+		_ = s.sendAck(sess, env.MsgID, protocol.AckOK, "", "")
+		return
+
+	case protocol.TypeTransferDecision:
+		var dec protocol.TransferDecisionPayload
+		if err := json.Unmarshal(env.Payload, &dec); err != nil {
+			_ = s.sendAck(sess, env.MsgID, protocol.AckError, "invalid_payload", err.Error())
+			return
+		}
+		s.mu.RLock()
+		mgr := s.transferMgr
+		s.mu.RUnlock()
+		if mgr != nil {
+			mgr.HandleRemoteDecision(sess.info.ClientID, dec)
+		}
+		_ = s.sendAck(sess, env.MsgID, protocol.AckOK, "", "")
+		return
+
+	case protocol.TypeTransferStatus:
+		var st protocol.TransferStatusPayload
+		if err := json.Unmarshal(env.Payload, &st); err != nil {
+			_ = s.sendAck(sess, env.MsgID, protocol.AckError, "invalid_payload", err.Error())
+			return
+		}
+		s.mu.RLock()
+		mgr := s.transferMgr
+		s.mu.RUnlock()
+		if mgr != nil {
+			mgr.HandleRemoteStatus(sess.info.ClientID, st)
+		}
+		_ = s.sendAck(sess, env.MsgID, protocol.AckOK, "", "")
+		return
+
 	default:
 		_ = s.sendAck(sess, env.MsgID, protocol.AckError, "unsupported_type", env.Type)
 	}
+}
+
+/**
+ * BroadcastTransferPolicy pushes the PC's current transfer policy and receive path to all connected phones.
+ */
+func (s *WSSServer) BroadcastTransferPolicy() {
+	s.mu.RLock()
+	mgr := s.transferMgr
+	sessions := make([]*clientSession, 0, len(s.clients))
+	for _, c := range s.clients {
+		sessions = append(sessions, c)
+	}
+	s.mu.RUnlock()
+	if mgr == nil || len(sessions) == 0 {
+		return
+	}
+	tp := mgr.ProtocolPolicy()
+	allow := tp.PCToPhone
+	org := tp.OrganizeByType
+	env, err := protocol.NewEnvelope(
+		protocol.TypeTransferPolicySync,
+		fmt.Sprintf("policy-%d", time.Now().UnixNano()),
+		time.Now().UnixMilli(),
+		protocol.TransferPolicySyncPayload{
+			AllowPCToPhone: &allow,
+			ReceiveDir:     tp.ReceiveDir,
+			OrganizeByType: &org,
+			MaxFileBytes:   tp.MaxFileBytes,
+			ChunkSizeBytes: tp.ChunkSizeBytes,
+		},
+	)
+	if err != nil {
+		return
+	}
+	for _, sess := range sessions {
+		_ = sess.sendJSON(env)
+	}
+}
+
+/**
+ * SendTransferOffer pushes a PC-to-Phone transfer offer over WSS to a specific connected client.
+ */
+func (s *WSSServer) SendTransferOffer(clientID string, offer protocol.TransferOfferPayload) error {
+	s.mu.RLock()
+	sess, ok := s.clients[clientID]
+	s.mu.RUnlock()
+	if !ok {
+		return errors.New("client_not_connected")
+	}
+	env, err := protocol.NewEnvelope(
+		protocol.TypeTransferOffer,
+		"offer-"+offer.BatchID,
+		time.Now().UnixMilli(),
+		offer,
+	)
+	if err != nil {
+		return err
+	}
+	return sess.sendJSON(env)
+}
+
+/**
+ * SendTransferStatus sends a transfer status or cancellation event to a connected client.
+ */
+func (s *WSSServer) SendTransferStatus(clientID string, st protocol.TransferStatusPayload) {
+	s.mu.RLock()
+	sess, ok := s.clients[clientID]
+	s.mu.RUnlock()
+	if !ok {
+		return
+	}
+	env, err := protocol.NewEnvelope(
+		protocol.TypeTransferStatus,
+		fmt.Sprintf("tst-%d", time.Now().UnixNano()),
+		time.Now().UnixMilli(),
+		st,
+	)
+	if err != nil {
+		return
+	}
+	_ = sess.sendJSON(env)
 }
 
 func (s *WSSServer) sendAuthError(sess *clientSession, msgID, code, detail string) error {
