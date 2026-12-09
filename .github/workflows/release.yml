@@ -1,0 +1,231 @@
+name: Release Build & Publish
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version_override:
+        description: 'Optional version override for dry-run builds (e.g. 2.0.0)'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  build-pc:
+    name: Build Windows PC Agent (Go)
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: pc-agent/go.mod
+          cache-dependency-path: pc-agent/go.sum
+
+      - name: Resolve release version
+        id: ver
+        shell: pwsh
+        env:
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version_override }}
+        run: |
+          $raw = $env:INPUT_VERSION
+          if ([string]::IsNullOrWhiteSpace($raw)) {
+            $raw = $env:GITHUB_REF_NAME
+          }
+          $clean = $raw -replace '^[vV]', ''
+          if ($clean -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.\-]+)?$') {
+            $pub = Get-Content -Path "android-app/pubspec.yaml" -Raw
+            if ($pub -match '(?m)^version:\s*([^\s+#]+)') {
+              $clean = $Matches[1]
+            } else {
+              $clean = "2.0.0"
+            }
+          }
+          Write-Output "version=$clean" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Host "[OK] Resolved PC release version: $clean"
+
+      - name: Vet and test Go pc-agent
+        shell: pwsh
+        working-directory: pc-agent
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          go vet ./...
+          go test -v ./...
+
+      - name: Build slim Windows executable
+        shell: pwsh
+        working-directory: pc-agent
+        env:
+          CGO_ENABLED: '0'
+          RELEASE_VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-out | Out-Null
+          $ldflags = "-H windowsgui -s -w -X phonetyping/pc-agent/internal/version.Version=$env:RELEASE_VERSION"
+          go build -trimpath -ldflags $ldflags -o dist-out\phoneTyping.exe .\cmd\agent
+          Get-Item dist-out\phoneTyping.exe | Select-Object Name, Length
+
+      - name: Upload PC agent artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pc-agent-windows
+          path: pc-agent/dist-out/phoneTyping.exe
+          if-no-files-found: error
+
+  build-android:
+    name: Build Android Release APKs (Flutter)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Resolve Android build version
+        id: ver
+        shell: bash
+        env:
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version_override }}
+        run: |
+          PUB_LINE=$(grep -E '^version:' android-app/pubspec.yaml | head -n 1 | tr -d '\r' | awk '{print $2}')
+          PUB_NAME="${PUB_LINE%%+*}"
+          PUB_CODE="${PUB_LINE#*+}"
+          if [ "$PUB_CODE" = "$PUB_LINE" ] || [ -z "$PUB_CODE" ]; then
+            PUB_CODE="1"
+          fi
+          RAW="${INPUT_VERSION:-$GITHUB_REF_NAME}"
+          CLEAN="${RAW#v}"
+          CLEAN="${CLEAN#V}"
+          if [[ "$CLEAN" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            BUILD_NAME="$CLEAN"
+          else
+            BUILD_NAME="$PUB_NAME"
+          fi
+          echo "build_name=$BUILD_NAME" >> "$GITHUB_OUTPUT"
+          echo "build_number=$PUB_CODE" >> "$GITHUB_OUTPUT"
+          echo "[OK] Resolved Android version: ${BUILD_NAME}+${PUB_CODE}"
+
+      - name: Configure Android release signing keystore
+        id: signing
+        shell: bash
+        env:
+          IS_TAG_RELEASE: ${{ startsWith(github.ref, 'refs/tags/v') }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ] || [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$ANDROID_KEY_ALIAS" ] || [ -z "$ANDROID_KEY_PASSWORD" ]; then
+            if [ "$IS_TAG_RELEASE" = "true" ]; then
+              echo "[ERR] Missing required Android signing secrets (ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD)."
+              exit 1
+            fi
+            echo "store_file=" >> "$GITHUB_OUTPUT"
+            echo "[WARN] Signing secrets not configured for manual dry-run; falling back to debug signing."
+            exit 0
+          fi
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > android-app/android/release-keystore.jks
+          if [ ! -s android-app/android/release-keystore.jks ]; then
+            echo "[ERR] Decoded Android keystore file is empty."
+            exit 1
+          fi
+          echo "store_file=release-keystore.jks" >> "$GITHUB_OUTPUT"
+          echo "[OK] Release signing keystore decoded to android-app/android/release-keystore.jks."
+
+      - name: Install dependencies, analyze, and test Flutter app
+        working-directory: android-app
+        run: |
+          flutter pub get
+          flutter analyze
+          flutter test
+
+      - name: Build slim split-ABI release APKs
+        working-directory: android-app
+        env:
+          BUILD_NAME: ${{ steps.ver.outputs.build_name }}
+          BUILD_NUMBER: ${{ steps.ver.outputs.build_number }}
+          REQUIRE_RELEASE_SIGNING: ${{ startsWith(github.ref, 'refs/tags/v') }}
+          ANDROID_STORE_FILE: ${{ steps.signing.outputs.store_file }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          flutter build apk --release --split-per-abi --build-name="$BUILD_NAME" --build-number="$BUILD_NUMBER"
+          mkdir -p dist-out
+          cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk dist-out/phoneTyping-android-arm64.apk
+          cp build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk dist-out/phoneTyping-android-armeabi-v7a.apk
+          ls -lh dist-out/
+
+      - name: Clean up temporary signing files
+        if: always()
+        shell: bash
+        run: |
+          rm -f android-app/android/release-keystore.jks android-app/android/app/release-keystore.jks android-app/android/key.properties
+
+      - name: Upload Android APK artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-apks
+          path: |
+            android-app/dist-out/phoneTyping-android-arm64.apk
+            android-app/dist-out/phoneTyping-android-armeabi-v7a.apk
+          if-no-files-found: error
+
+  publish-release:
+    name: Generate SHA256SUMS & Publish GitHub Release
+    needs: [build-pc, build-android]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download PC agent artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: pc-agent-windows
+          path: release-assets
+
+      - name: Download Android APK artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: android-apks
+          path: release-assets
+
+      - name: Generate deterministic SHA256SUMS.txt
+        working-directory: release-assets
+        run: |
+          LC_ALL=C sha256sum phoneTyping-android-arm64.apk phoneTyping-android-armeabi-v7a.apk phoneTyping.exe > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            release-assets/phoneTyping.exe
+            release-assets/phoneTyping-android-arm64.apk
+            release-assets/phoneTyping-android-armeabi-v7a.apk
+            release-assets/SHA256SUMS.txt

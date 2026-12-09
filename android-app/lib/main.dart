@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'core/app_theme.dart';
 import 'core/connection_manager.dart';
 import 'core/storage_service.dart';
+import 'core/update_service.dart';
 import 'features/home/home_page.dart';
 import 'service/background_monitor.dart';
 
@@ -47,11 +48,15 @@ Future<void> main() async {
     unawaited(connectionManager.connect());
   }
 
+  final updateService = UpdateService(storageService: storageService);
+  unawaited(updateService.runStartupCheck());
+
   runApp(
     PhoneTypingApp(
       storageService: storageService,
       connectionManager: connectionManager,
       backgroundMonitor: backgroundMonitor,
+      updateService: updateService,
       initialShowShortcutPanel: initialShowShortcutPanel,
       initialThemePreference: initialThemePreference,
     ),
@@ -70,6 +75,7 @@ class PhoneTypingApp extends StatefulWidget {
     required this.storageService,
     required this.connectionManager,
     required this.backgroundMonitor,
+    this.updateService,
     this.initialShowShortcutPanel,
     this.initialThemePreference,
   });
@@ -77,6 +83,7 @@ class PhoneTypingApp extends StatefulWidget {
   final StorageService storageService;
   final ConnectionManager connectionManager;
   final BackgroundMonitor backgroundMonitor;
+  final UpdateService? updateService;
   final bool? initialShowShortcutPanel;
   final AppThemePreference? initialThemePreference;
 
@@ -117,6 +124,7 @@ class _PhoneTypingAppState extends State<PhoneTypingApp> {
           storageService: widget.storageService,
           connectionManager: widget.connectionManager,
           backgroundMonitor: widget.backgroundMonitor,
+          updateService: widget.updateService,
           initialShowShortcutPanel: widget.initialShowShortcutPanel,
           themePreference: _themePreference,
           onThemePreferenceChanged: _handleThemePreferenceChanged,

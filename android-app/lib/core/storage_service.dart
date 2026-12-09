@@ -24,6 +24,10 @@ class StorageService {
   static const String _keyThemePref = 'phonetyping_theme_pref_v1';
   static const String _keyClientId = 'phonetyping_client_id_v1';
   static const String _keyHistory = 'phonetyping_send_history_v1';
+  static const String _keyIgnoredUpdateVersion =
+      'phonetyping_ignored_update_version_v1';
+  static const String _keyLastUpdateCheckMs =
+      'phonetyping_last_update_check_ms_v1';
   static const int kMaxHistoryItems = 30;
   static final RegExp _validClientIdPattern = RegExp(r'^[A-Za-z0-9._:-]{1,64}$');
 
@@ -229,5 +233,42 @@ class StorageService {
    */
   Future<void> clearHistory() async {
     await _prefs.remove(_keyHistory);
+  }
+
+  /**
+   * Loads the user-ignored update version string, or null if none is ignored.
+   */
+  String? loadIgnoredUpdateVersion() {
+    final value = _prefs.getString(_keyIgnoredUpdateVersion);
+    if (value == null || value.trim().isEmpty) {
+      return null;
+    }
+    return value.trim();
+  }
+
+  /**
+   * Persists or clears the user-ignored update version string.
+   */
+  Future<void> saveIgnoredUpdateVersion(String? version) async {
+    final trimmed = version?.trim();
+    if (trimmed == null || trimmed.isEmpty) {
+      await _prefs.remove(_keyIgnoredUpdateVersion);
+      return;
+    }
+    await _prefs.setString(_keyIgnoredUpdateVersion, trimmed);
+  }
+
+  /**
+   * Loads the epoch millisecond timestamp of the last update check, or null if never checked.
+   */
+  int? loadLastUpdateCheckMs() {
+    return _prefs.getInt(_keyLastUpdateCheckMs);
+  }
+
+  /**
+   * Persists the epoch millisecond timestamp of the latest update check.
+   */
+  Future<void> saveLastUpdateCheckMs(int timestampMs) async {
+    await _prefs.setInt(_keyLastUpdateCheckMs, timestampMs);
   }
 }

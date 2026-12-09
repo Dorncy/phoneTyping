@@ -44,7 +44,8 @@ const (
 	menuToggleUSBOnly = 1002
 	menuRefreshADB    = 1003
 	menuToggleAuto    = 1004
-	menuExit          = 1005
+	menuCheckUpdate   = 1005
+	menuExit          = 1006
 )
 
 var (
@@ -128,6 +129,8 @@ type Callbacks struct {
 	OnRefreshADB    func()
 	OnToggleAuto    func()
 	IsAutostart     func() bool
+	OnCheckUpdate   func()
+	UpdateMenuLabel func() string
 	OnExit          func()
 }
 
@@ -297,6 +300,10 @@ func (t *TrayIcon) dispatchMenuCommand(cmdID uint32) {
 		if t.cb.OnToggleAuto != nil {
 			go t.cb.OnToggleAuto()
 		}
+	case menuCheckUpdate:
+		if t.cb.OnCheckUpdate != nil {
+			go t.cb.OnCheckUpdate()
+		}
 	case menuExit:
 		if t.cb.OnExit != nil {
 			go t.cb.OnExit()
@@ -328,6 +335,13 @@ func (t *TrayIcon) showContextMenu(hwnd uintptr) {
 		autoFlags |= mfChecked
 	}
 	appendMenuItem(hMenu, autoFlags, menuToggleAuto, "開機自動啟動")
+	updateLabel := "檢查軟體更新"
+	if t.cb.UpdateMenuLabel != nil {
+		if custom := t.cb.UpdateMenuLabel(); custom != "" {
+			updateLabel = custom
+		}
+	}
+	appendMenuItem(hMenu, mfString, menuCheckUpdate, updateLabel)
 	appendMenuItem(hMenu, mfSeparator, 0, "")
 	appendMenuItem(hMenu, mfString, menuExit, "結束 phoneTyping")
 

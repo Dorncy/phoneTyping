@@ -3,6 +3,8 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/app_theme.dart';
 import '../../core/connection_manager.dart';
 import '../../core/models.dart';
+import '../../core/update_service.dart';
+import '../update/update_dialog.dart';
 
 /**
  * Settings screen managing appearance theme, interface preferences, connection policies, and paired PC security actions.
@@ -24,6 +26,7 @@ class SettingsPage extends StatefulWidget {
     required this.onTextCommitModeChanged,
     required this.onShowShortcutPanelChanged,
     required this.onClearPairing,
+    this.updateService,
   });
 
   final ConnectionManager connectionManager;
@@ -39,6 +42,7 @@ class SettingsPage extends StatefulWidget {
   final Future<void> Function(TextCommitMode mode) onTextCommitModeChanged;
   final Future<void> Function(bool visible) onShowShortcutPanelChanged;
   final Future<void> Function() onClearPairing;
+  final UpdateService? updateService;
 
   @override
   State<SettingsPage> createState() => _SettingsPageState();
@@ -105,11 +109,56 @@ class _SettingsPageState extends State<SettingsPage> {
     }
   }
 
+  Future<void> _handleCheckForUpdate() async {
+    final service = widget.updateService;
+    if (service == null || service.isChecking) {
+      return;
+    }
+    final result = await service.checkForUpdate(force: true);
+    if (!mounted) {
+      return;
+    }
+    if (result.status == UpdateCheckStatus.upToDate) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(const SnackBar(content: Text('目前已是最新版本')));
+    } else if (result.status == UpdateCheckStatus.throttled) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(const SnackBar(content: Text('剛剛已檢查過更新，請稍後再試')));
+    } else if (result.status == UpdateCheckStatus.error) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(content: Text(result.errorMessage ?? '檢查更新失敗，請稍後再試')),
+        );
+    }
+  }
+
+  Future<void> _openUpdateDialog(UpdateReleaseInfo release) async {
+    final service = widget.updateService;
+    if (service == null) {
+      return;
+    }
+    await showUpdateDialog(
+      context,
+      updateService: service,
+      release: release,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
+    final Listenable listenable = widget.updateService != null
+        ? Listenable.merge(<Listenable>[
+            widget.connectionManager,
+            widget.updateService!,
+          ])
+        : widget.connectionManager;
+
     return AnimatedBuilder(
-      animation: widget.connectionManager,
+      animation: listenable,
       builder: (context, _) {
         final snapshot = widget.connectionManager.snapshot;
         final pc = snapshot.pairedPc;
@@ -141,6 +190,14 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
                 const SizedBox(height: 8),
                 _buildPairedPcSecurityCard(palette, pc, snapshot),
+                const SizedBox(height: 20),
+                _buildSectionHeader(
+                  palette,
+                  '軟體更新',
+                  Icons.system_update_rounded,
+                ),
+                const SizedBox(height: 8),
+                _buildSoftwareUpdateCard(palette),
               ],
             ),
           ),
@@ -446,6 +503,118 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
               ),
             ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSoftwareUpdateCard(AppPalette palette) {
+    final service = widget.updateService;
+    final currentVersionTag =
+        service?.currentVersionTag ?? 'v$kFallbackCurrentVersion';
+    final isChecking = service?.isChecking ?? false;
+    final lastResult = service?.lastResult;
+    final availableRelease =
+        lastResult?.status == UpdateCheckStatus.updateAvailable
+        ? lastResult?.release
+        : null;
+
+    final String statusText;
+    final Color statusColor;
+    if (isChecking) {
+      statusText = '正在向 GitHub 檢查最新版本...';
+      statusColor = palette.textMuted;
+    } else if (availableRelease != null) {
+      statusText = '發現新版本 ${availableRelease.version.displayTag}';
+      statusColor = palette.accent;
+    } else if (lastResult?.status == UpdateCheckStatus.upToDate) {
+      statusText = '目前已是最新版本';
+      statusColor = palette.usbGreen;
+    } else if (lastResult?.status == UpdateCheckStatus.throttled) {
+      statusText = '剛剛已檢查過更新';
+      statusColor = palette.textMuted;
+    } else if (lastResult?.status == UpdateCheckStatus.error) {
+      statusText = lastResult?.errorMessage ?? '檢查更新失敗，請稍後再試。';
+      statusColor = palette.error;
+    } else {
+      statusText = '點擊下方按鈕檢查是否有可用更新';
+      statusColor = palette.textMuted;
+    }
+
+    return Card(
+      key: const Key('software_update_card'),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            _infoRow(palette, '目前版本', currentVersionTag),
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 5),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  SizedBox(
+                    width: 126,
+                    child: Text(
+                      '更新狀態',
+                      style: TextStyle(
+                        color: palette.textMuted,
+                        fontSize: 13,
+                      ),
+                    ),
+                  ),
+                  Expanded(
+                    child: Text(
+                      statusText,
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: availableRelease != null
+                            ? FontWeight.w600
+                            : FontWeight.normal,
+                        color: statusColor,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const Divider(height: 24),
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: OutlinedButton.icon(
+                    key: const Key('check_update_button'),
+                    onPressed: (service == null || isChecking)
+                        ? null
+                        : _handleCheckForUpdate,
+                    icon: isChecking
+                        ? SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: palette.accent,
+                            ),
+                          )
+                        : const Icon(Icons.refresh_rounded, size: 18),
+                    label: Text(isChecking ? '檢查中...' : '檢查更新'),
+                  ),
+                ),
+                if (availableRelease != null) ...<Widget>[
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: FilledButton.icon(
+                      key: const Key('settings_install_update_button'),
+                      onPressed: () => _openUpdateDialog(availableRelease),
+                      icon: const Icon(Icons.download_rounded, size: 18),
+                      label: const Text('立即更新'),
+                    ),
+                  ),
+                ],
+              ],
+            ),
           ],
         ),
       ),

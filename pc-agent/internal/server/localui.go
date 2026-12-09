@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	qrcode "github.com/skip2/go-qrcode"
@@ -18,6 +19,8 @@ import (
 	"phonetyping/pc-agent/internal/auth"
 	"phonetyping/pc-agent/internal/discovery"
 	"phonetyping/pc-agent/internal/protocol"
+	"phonetyping/pc-agent/internal/updater"
+	"phonetyping/pc-agent/internal/version"
 )
 
 const csrfHeaderName = "X-PhoneTyping-UI"
@@ -37,6 +40,14 @@ type ModeController interface {
 }
 
 /**
+ * UpdateController provides cached and on-demand release update checks to the local UI.
+ */
+type UpdateController interface {
+	Status() updater.Status
+	CheckNow(ctx context.Context) (updater.Status, error)
+}
+
+/**
  * LocalUIServer exposes a localhost-only (127.0.0.1) pairing QR and device management web UI.
  */
 type LocalUIServer struct {
@@ -47,6 +58,8 @@ type LocalUIServer struct {
 	wss           *WSSServer
 	adbMon        *adb.Monitor
 	modeCtl       ModeController
+	updMu         sync.RWMutex
+	upd           UpdateController
 
 	httpServer *http.Server
 	listener   net.Listener
@@ -79,6 +92,15 @@ func NewLocalUIServer(
 }
 
 /**
+ * SetUpdater attaches an UpdateController to serve /api/update endpoints.
+ */
+func (u *LocalUIServer) SetUpdater(upd UpdateController) {
+	u.updMu.Lock()
+	u.upd = upd
+	u.updMu.Unlock()
+}
+
+/**
  * Handler constructs the hardened HTTP handler with Host (DNS rebinding) and CSRF protection.
  */
 func (u *LocalUIServer) Handler() http.Handler {
@@ -92,6 +114,8 @@ func (u *LocalUIServer) Handler() http.Handler {
 	mux.HandleFunc("/api/token/rotate", u.handleRotateToken)
 	mux.HandleFunc("/api/devices/revoke", u.handleRevokeDevice)
 	mux.HandleFunc("/api/adb/refresh", u.handleADBRefresh)
+	mux.HandleFunc("/api/update", u.handleUpdateStatus)
+	mux.HandleFunc("/api/update/check", u.handleUpdateCheck)
 	return u.securityMiddleware(mux)
 }
 
@@ -221,7 +245,7 @@ func (u *LocalUIServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 		usbOnly = u.modeCtl.IsUSBOnlyMode()
 	}
 	resp := map[string]any{
-		"server_version":    ServerVersion,
+		"server_version":    version.Version,
 		"usb_only":          usbOnly,
 		"discovery_port":    u.discoveryPort,
 		"pairing":           pairing,
@@ -229,6 +253,7 @@ func (u *LocalUIServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"trusted_devices":   u.authMgr.ListTrustedDevices(),
 		"adb":               adbSnap,
 		"last_inject_error": u.wss.LastInjectError(),
+		"update":            u.currentUpdateStatus(),
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
@@ -329,6 +354,49 @@ func (u *LocalUIServer) handleADBRefresh(w http.ResponseWriter, r *http.Request)
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write([]byte(`{"ok":true}`))
+}
+
+func (u *LocalUIServer) currentUpdateStatus() updater.Status {
+	u.updMu.RLock()
+	upd := u.upd
+	u.updMu.RUnlock()
+	if upd != nil {
+		return upd.Status()
+	}
+	return updater.Status{
+		CurrentVersion: version.Version,
+		ReleaseURL:     version.ReleasesPageURL,
+	}
+}
+
+func (u *LocalUIServer) handleUpdateStatus(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(u.currentUpdateStatus())
+}
+
+func (u *LocalUIServer) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	u.updMu.RLock()
+	upd := u.upd
+	u.updMu.RUnlock()
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	if upd == nil {
+		_ = json.NewEncoder(w).Encode(u.currentUpdateStatus())
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	st, _ := upd.CheckNow(ctx)
+	_ = json.NewEncoder(w).Encode(st)
 }
 
 func (u *LocalUIServer) handleIndex(w http.ResponseWriter, r *http.Request) {
@@ -703,6 +771,69 @@ const localUIHTML = `<!DOCTYPE html>
       transition: opacity 0.2s ease;
     }
     .toast.show { opacity: 1; }
+
+    .update-banner {
+      display: none;
+      background: var(--surface);
+      border: 1px solid var(--accent);
+      border-radius: var(--radius);
+      padding: 16px 20px;
+      box-shadow: var(--card-shadow);
+      gap: 12px;
+      flex-direction: column;
+    }
+    .update-banner.show { display: flex; }
+    .update-banner-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .update-banner-title {
+      font-weight: 700;
+      color: var(--heading);
+      font-size: 0.96rem;
+    }
+    .update-notes {
+      margin: 0;
+      color: var(--muted);
+      font-size: 0.85rem;
+      white-space: pre-wrap;
+      max-height: 120px;
+      overflow-y: auto;
+      background: var(--surface-alt);
+      border-radius: 8px;
+      padding: 8px 12px;
+    }
+    .update-actions {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    .btn-accent {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #ffffff;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+    }
+    .btn-accent:hover {
+      opacity: 0.92;
+    }
+    .update-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .update-meta {
+      font-size: 0.88rem;
+      color: var(--muted);
+    }
   </style>
 </head>
 <body>
@@ -725,6 +856,16 @@ const localUIHTML = `<!DOCTYPE html>
     </header>
 
     <div id="injectWarn" class="alert-warn"></div>
+
+    <section id="updateBanner" class="update-banner" aria-live="polite">
+      <div class="update-banner-head">
+        <div id="updateBannerTitle" class="update-banner-title">發現新版本</div>
+        <div class="update-actions">
+          <a id="updateReleaseLink" class="btn btn-sm btn-accent" href="https://github.com/Dorncy/phoneTyping/releases" target="_blank" rel="noopener noreferrer">前往下載新版</a>
+        </div>
+      </div>
+      <pre id="updateNotes" class="update-notes"></pre>
+    </section>
 
     <div class="main-grid">
       <section class="card qr-panel">
@@ -784,6 +925,14 @@ const localUIHTML = `<!DOCTYPE html>
           <tr><td colspan="5" style="color: var(--muted);">尚無已配對裝置</td></tr>
         </tbody>
       </table>
+    </section>
+
+    <section class="card">
+      <h2><span>軟體版本與更新</span><button id="btnCheckUpdate" class="btn btn-sm" type="button">檢查更新</button></h2>
+      <div class="update-row">
+        <div id="updateSummary" class="update-meta">目前版本：載入中...</div>
+        <a id="updateFooterLink" class="btn btn-sm" href="https://github.com/Dorncy/phoneTyping/releases" target="_blank" rel="noopener noreferrer">檢視 GitHub Releases</a>
+      </div>
     </section>
 
     <details>
@@ -848,11 +997,110 @@ const localUIHTML = `<!DOCTYPE html>
       return span;
     }
 
+    function isTrustedGitHubUrl(raw) {
+      if (!raw || typeof raw !== 'string') return false;
+      try {
+        const u = new URL(raw);
+        if (u.protocol !== 'https:') return false;
+        if (u.username || u.password) return false;
+        if (u.port && u.port !== '443') return false;
+        const h = u.hostname.toLowerCase();
+        if (h !== 'github.com') return false;
+        return /^\/Dorncy\/phoneTyping\/releases(\/tag\/[0-9A-Za-z._-]+)?$/.test(u.pathname);
+      } catch (_) {
+        return false;
+      }
+    }
+
+    function formatUpdateErrorZh(rawErr) {
+      const code = String(rawErr || '');
+      if (code.includes('unexpected_http_status_403') || code.includes('unexpected_http_status_429')) {
+        return 'GitHub API 存取次數已達上限，請稍後再試';
+      }
+      if (code.includes('request_failed') || code.includes('timeout') || code.includes('deadline')) {
+        return '無法連線至 GitHub 更新伺服器，請確認網路狀態';
+      }
+      if (code.includes('disallowed_redirect')) {
+        return '已阻擋不受信任的重導向來源';
+      }
+      if (code.includes('no_published_release')) {
+        return '目前尚未發佈正式版本';
+      }
+      return '檢查更新時發生異常，請稍後再試';
+    }
+
+    function renderUpdateStatus(upd, serverVersion) {
+      const curVer = (upd && upd.current_version) || serverVersion || '';
+      const subTitle = document.getElementById('subTitle');
+      if (curVer) {
+        subTitle.textContent = '版本 v' + curVer + '・僅限本機 127.0.0.1 存取・安全 WSS 指紋釘選服務';
+      }
+
+      const banner = document.getElementById('updateBanner');
+      const titleEl = document.getElementById('updateBannerTitle');
+      const notesEl = document.getElementById('updateNotes');
+      const linkEl = document.getElementById('updateReleaseLink');
+      const summaryEl = document.getElementById('updateSummary');
+      const footerLink = document.getElementById('updateFooterLink');
+
+      const safeUrl = (upd && isTrustedGitHubUrl(upd.release_url))
+        ? upd.release_url
+        : 'https://github.com/Dorncy/phoneTyping/releases';
+      linkEl.href = safeUrl;
+      footerLink.href = safeUrl;
+
+      if (upd && upd.update_available && upd.latest_version) {
+        banner.classList.add('show');
+        titleEl.textContent = '發現新版本 v' + upd.latest_version + '（目前為 v' + curVer + '）';
+        if (upd.release_notes) {
+          notesEl.style.display = 'block';
+          notesEl.textContent = upd.release_notes;
+        } else {
+          notesEl.style.display = 'none';
+          notesEl.textContent = '';
+        }
+        summaryEl.textContent = '目前版本：v' + curVer + '（有新版本 v' + upd.latest_version + ' 可供下載）';
+      } else {
+        banner.classList.remove('show');
+        if (upd && upd.error) {
+          summaryEl.textContent = '目前版本：v' + curVer + '（上次檢查失敗：' + formatUpdateErrorZh(upd.error) + '）';
+        } else if (upd && upd.checked_at) {
+          summaryEl.textContent = '目前版本：v' + curVer + '（已是最新版本）';
+        } else {
+          summaryEl.textContent = '目前版本：v' + curVer + '（尚未檢查更新）';
+        }
+      }
+    }
+
+    async function checkUpdateNow() {
+      const btn = document.getElementById('btnCheckUpdate');
+      btn.disabled = true;
+      btn.textContent = '檢查中...';
+      try {
+        const res = await postJSON('/api/update/check');
+        const upd = await res.json();
+        renderUpdateStatus(upd, upd.current_version);
+        if (upd.error) {
+          showToast('檢查更新失敗：' + formatUpdateErrorZh(upd.error));
+        } else if (upd.update_available) {
+          showToast('發現新版本 v' + upd.latest_version);
+        } else {
+          showToast('目前已經是最新版本');
+        }
+      } catch (err) {
+        showToast('檢查更新失敗，請稍後再試');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '檢查更新';
+      }
+    }
+
     async function loadStatus() {
       const res = await fetch('/api/status');
       const data = await res.json();
       const p = data.pairing;
       latestPairing = p;
+      renderUpdateStatus(data.update, data.server_version);
 
       const warnBox = document.getElementById('injectWarn');
       if (data.last_inject_error) {
@@ -1032,6 +1280,7 @@ const localUIHTML = `<!DOCTYPE html>
     }
 
     document.getElementById('btnTheme').addEventListener('click', toggleTheme);
+    document.getElementById('btnCheckUpdate').addEventListener('click', checkUpdateNow);
     document.getElementById('btnRotate').addEventListener('click', rotateToken);
     document.getElementById('btnDual').addEventListener('click', () => setMode(false));
     document.getElementById('btnUSBOnly').addEventListener('click', () => setMode(true));

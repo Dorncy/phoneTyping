@@ -7,9 +7,11 @@ import '../../core/app_theme.dart';
 import '../../core/connection_manager.dart';
 import '../../core/models.dart';
 import '../../core/storage_service.dart';
+import '../../core/update_service.dart';
 import '../../service/background_monitor.dart';
 import '../pairing/pairing_page.dart';
 import '../settings/settings_page.dart';
+import '../update/update_dialog.dart';
 
 /**
  * Invisible zero-width space sentinel kept in an empty live-mode editor so Android
@@ -141,6 +143,7 @@ class HomePage extends StatefulWidget {
     this.initialShowShortcutPanel,
     this.themePreference = AppThemePreference.light,
     this.onThemePreferenceChanged,
+    this.updateService,
   });
 
   final StorageService storageService;
@@ -150,6 +153,7 @@ class HomePage extends StatefulWidget {
   final AppThemePreference themePreference;
   final Future<void> Function(AppThemePreference preference)?
   onThemePreferenceChanged;
+  final UpdateService? updateService;
 
   @override
   State<HomePage> createState() => _HomePageState();
@@ -495,8 +499,21 @@ class _HomePageState extends State<HomePage> {
               widget.connectionManager.snapshot,
             );
           },
+          updateService: widget.updateService,
         ),
       ),
+    );
+  }
+
+  Future<void> _openUpdateDialog(UpdateReleaseInfo release) async {
+    final service = widget.updateService;
+    if (service == null) {
+      return;
+    }
+    await showUpdateDialog(
+      context,
+      updateService: service,
+      release: release,
     );
   }
 
@@ -548,13 +565,24 @@ class _HomePageState extends State<HomePage> {
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
     final isDarkTheme = widget.themePreference == AppThemePreference.dark;
+    final Listenable listenable = widget.updateService != null
+        ? Listenable.merge(<Listenable>[
+            widget.connectionManager,
+            widget.updateService!,
+          ])
+        : widget.connectionManager;
 
     return AnimatedBuilder(
-      animation: widget.connectionManager,
+      animation: listenable,
       builder: (context, _) {
         final snapshot = widget.connectionManager.snapshot;
         final showNotice =
             !snapshot.isConnected || snapshot.lastErrorCode != null;
+        final updateService = widget.updateService;
+        final updateRelease = (updateService != null &&
+                updateService.shouldShowHomeBanner)
+            ? updateService.lastResult?.release
+            : null;
 
         return Scaffold(
           backgroundColor: palette.background,
@@ -627,6 +655,10 @@ class _HomePageState extends State<HomePage> {
             child: ListView(
               padding: const EdgeInsets.fromLTRB(16, 6, 16, 24),
               children: <Widget>[
+                if (updateRelease != null) ...<Widget>[
+                  _buildUpdateBanner(palette, updateRelease),
+                  const SizedBox(height: 10),
+                ],
                 _buildStatusCapsule(palette, snapshot),
                 if (showNotice) ...<Widget>[
                   const SizedBox(height: 10),
@@ -643,6 +675,77 @@ class _HomePageState extends State<HomePage> {
           ),
         );
       },
+    );
+  }
+
+  Widget _buildUpdateBanner(AppPalette palette, UpdateReleaseInfo release) {
+    final accentTextColor = palette.isDark
+        ? palette.accent
+        : palette.accentSecondary;
+
+    return Container(
+      key: const Key('update_available_banner'),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+      decoration: BoxDecoration(
+        color: palette.accent.withValues(alpha: palette.isDark ? 0.14 : 0.11),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: palette.accent.withValues(alpha: palette.isDark ? 0.5 : 0.4),
+        ),
+      ),
+      child: Row(
+        children: <Widget>[
+          Icon(
+            Icons.system_update_alt_rounded,
+            size: 18,
+            color: accentTextColor,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              '發現新版本 ${release.version.displayTag}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: palette.textPrimary,
+              ),
+            ),
+          ),
+          const SizedBox(width: 6),
+          FilledButton.tonal(
+            key: const Key('view_update_button'),
+            autofocus: false,
+            style: FilledButton.styleFrom(
+              backgroundColor: palette.accent.withValues(alpha: 0.18),
+              foregroundColor: accentTextColor,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+              minimumSize: Size.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            onPressed: () => _openUpdateDialog(release),
+            child: const Text('查看更新', style: TextStyle(fontSize: 12)),
+          ),
+          const SizedBox(width: 2),
+          IconButton(
+            key: const Key('dismiss_update_banner_button'),
+            autofocus: false,
+            tooltip: '稍後再說',
+            visualDensity: VisualDensity.compact,
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
+            onPressed: () {
+              widget.updateService?.dismissBannerForSession();
+            },
+            icon: Icon(
+              Icons.close_rounded,
+              size: 17,
+              color: palette.textMuted,
+            ),
+          ),
+        ],
+      ),
     );
   }
 

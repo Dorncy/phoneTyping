@@ -17,10 +17,10 @@ import (
 
 	"phonetyping/pc-agent/internal/auth"
 	"phonetyping/pc-agent/internal/protocol"
+	"phonetyping/pc-agent/internal/version"
 )
 
 const (
-	ServerVersion    = "1.0.0"
 	authReadTimeout  = 5 * time.Second
 	idleReadTimeout  = 20 * time.Second
 	writeWaitTimeout = 5 * time.Second
@@ -344,7 +344,7 @@ func (s *WSSServer) handleWS(w http.ResponseWriter, r *http.Request) {
 	okEnv, _ := protocol.NewEnvelope(protocol.TypeAuthOK, authEnv.MsgID, time.Now().UnixMilli(), protocol.AuthOKPayload{
 		DeviceID:      s.authMgr.DeviceID(),
 		PCName:        s.authMgr.PCName(),
-		ServerVersion: ServerVersion,
+		ServerVersion: version.Version,
 	})
 	if err := sess.sendJSON(okEnv); err != nil {
 		return

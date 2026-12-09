@@ -16,6 +16,10 @@
   - 首頁維持極簡聚焦輸入且**不留存發送歷史紀錄**以保護隱私；設定頁提供「**顯示控制鍵與快捷鍵**」開關（預設關閉，開啟後提供 Enter／Backspace／常用快捷鍵與可展開的 Tab／Esc／方向鍵）。
   - 完整支援中文、換行與超 BMP Emoji（UTF-16 代理對），並附安全剪貼簿備援模式。
 - **暖米淺色與深色雙主題**：電腦端本機控制台與手機端 App 皆預設採用「**暖米紙韻（Warm Linen）淺色**」主題，並支援一鍵即時切換「**深邃極光（Midnight Precision）深色**」主題，搭配雙端專屬品牌圖示。
+- **雙端自動檢查更新與 App 內 SHA-256 驗證安裝（v2.0.0）**：
+  - PC 端啟動後背景檢查 GitHub Releases，於本機控制台與系統匣選單即時提示新版本並導向官方 Release 頁（不自我覆寫執行檔，避免誤報）。
+  - Android 端支援冷啟動靜默檢查（6 小時節流）與設定頁手動檢查，自動依裝置 ABI 挑選對應 APK、於 App 內顯示下載進度並強制通過 GitHub HTTPS 白名單與 `SHA256SUMS.txt` 完整性校驗後，透過 `FileProvider` 呼叫系統安裝器原地更新。
+- **GitHub Actions 自動發佈管線（v2.0.0）**：推送 `v*` Tag（如 `v2.0.0`）即於雲端平行執行雙端測試、建置 Windows 瘦身執行檔與 Android 正式簽章分包 APK，自動產生 `SHA256SUMS.txt` 並建立 GitHub Release。
 - **本機安全隔離**：首包強制 Token 認證、撤銷裝置自動輪換 Token、支援「僅 USB 有線模式」（僅綁定 `127.0.0.1` 並關閉 UDP 探索），本機控制台限定 `127.0.0.1` 存取並具備 Host／CSRF／XSS 防護。
 
 ---
@@ -48,10 +52,11 @@
 
 於右下角系統匣圖示點右鍵（或左鍵連點直接開控制台），提供以下操作：
 
-- **開啟配對與設定控制台（QR Code）**：開啟本機控制台 `http://127.0.0.1:17892`（檢視連線狀態、掃描配對 QR Code、切換暖米淺色／深色主題、管理與撤銷已信任裝置、檢視 UIPI 等系統警示）。
+- **開啟配對與設定控制台（QR Code）**：開啟本機控制台 `http://127.0.0.1:17892`（檢視連線狀態、掃描配對 QR Code、切換暖米淺色／深色主題、管理與撤銷已信任裝置、檢視軟體版本與手動檢查更新、檢視 UIPI 等系統警示）。
 - **僅 USB 有線模式（關閉區域網）**：切換是否關閉區域網監聽與 UDP 探索，僅允許本機 loopback 與 USB `adb reverse`。
 - **立即重新偵測 USB（ADB）**：手動觸發重新掃描已連線的 Android 裝置並建立埠轉發。
 - **開機自動啟動**：切換 Windows 登入自動啟動。
+- **檢查更新（`v2.0.0`）／發現新版本 `vX.Y.Z`（前往更新）**：手動觸發更新檢查；若背景已偵測到新版則直接開啟官方 GitHub Releases 頁面供下載。
 - **結束 phoneTyping**：安全停止伺服器、清理系統匣圖示並退出。
 
 ### 3. 設定區域網防火牆（Wi-Fi 連線必備）
@@ -105,8 +110,10 @@ powershell -ExecutionPolicy Bypass -File .\scripts\build-release.ps1 -AndroidOnl
 2. **掃描配對 QR Code**：
    - 於 PC 端開啟本機配對控制台 `http://127.0.0.1:17892`。
    - 開啟手機端 **phoneTyping** App，點選掃描配對 QR Code，對準控制台上的 QR Code 完成信任配對（亦可切換至手動輸入分頁填寫連線資訊）。
-   - 配對完成後即可依需求切換「草稿確認送出」或「即時同步」開始輸入；若需於首頁使用控制鍵／快捷鍵面板，可至 App「設定」開啟「**顯示控制鍵與快捷鍵**」（預設關閉以保持首頁簡潔）；亦可於設定頁隨時切換「暖米淺色／深色」外觀主題。
+   - 配對完成後即可依需求切換「草稿確認送出」或「即時同步」開始輸入；若需於首頁使用控制鍵／快捷鍵面板，可至 App「設定」開啟「**顯示控制鍵與快捷鍵**」（預設關閉以保持首頁簡潔）；亦可於設定頁隨時切換「暖米淺色／深色」外觀主題，或於「**軟體更新**」卡片手動檢查並於 App 內完成 SHA-256 驗證安裝。
    - 若要撤銷裝置，可於 PC 控制台撤銷信任（會同步輪換配對 Token）。
+
+> **從 v1.0.0 升級至 v2.0.0 注意事項**：v2.0.0 起 Android 正式採用 Release Keystore 簽章（v1.0.0 使用本機 debug 簽章）。若手機先前安裝過 v1.0.0，首次升級至 v2.0.0 時需先解除安裝舊版一次並重新掃碼配對；自 v2.0.0 起，後續所有版本皆可在 App 內直接覆蓋更新並保留配對設定。詳見 [docs/v2.0.0.md](docs/v2.0.0.md)。
 
 ---
 
@@ -114,13 +121,14 @@ powershell -ExecutionPolicy Bypass -File .\scripts\build-release.ps1 -AndroidOnl
 
 ### 一鍵瘦身建置（PC + Android）
 
-於專案根目錄執行建置腳本，可一次產出精簡版 `phoneTyping.exe`（去除符號表與偵錯資訊）與 `--split-per-abi` 瘦身 Android APK，並自動將成品集中複製至 `dist\`（`dist\phoneTyping.exe` 與 `dist\phoneTyping-android-arm64.apk`）：
+於專案根目錄執行建置腳本，可一次產出精簡版 `phoneTyping.exe`（注入版號並去除符號表與偵錯資訊）與 `--split-per-abi` 瘦身 Android APK，並自動將成品與 `SHA256SUMS.txt` 集中輸出至 `dist\`（`dist\phoneTyping.exe`、`dist\phoneTyping-android-arm64.apk`、`dist\phoneTyping-android-armeabi-v7a.apk`、`dist\SHA256SUMS.txt`）：
 
 ```powershell
-# 同時打包 PC 端與 Android 端
+# 同時打包 PC 端與 Android 端（預設自動讀取 pubspec.yaml 版號）
 powershell -ExecutionPolicy Bypass -File .\scripts\build-release.ps1
 
-# 僅打包 PC 端 / 僅打包 Android 端
+# 指定發佈版本號 / 僅打包 PC 端 / 僅打包 Android 端
+powershell -ExecutionPolicy Bypass -File .\scripts\build-release.ps1 -Version 2.0.0
 powershell -ExecutionPolicy Bypass -File .\scripts\build-release.ps1 -PCOnly
 powershell -ExecutionPolicy Bypass -File .\scripts\build-release.ps1 -AndroidOnly
 
@@ -137,7 +145,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\build-release.ps1 -RunTests
 cd pc-agent
 go test -v ./...
 go vet ./...
-go build -trimpath -ldflags "-H windowsgui -s -w" -o bin\phoneTyping.exe .\cmd\agent
+go build -trimpath -ldflags "-H windowsgui -s -w -X phonetyping/pc-agent/internal/version.Version=2.0.0" -o bin\phoneTyping.exe .\cmd\agent
 ```
 
 ### Android 端（Flutter，`android-app\` 目錄）
@@ -162,6 +170,7 @@ adb reverse --list
 ## 版本紀錄與文件
 
 - [CHANGELOG.md](CHANGELOG.md)：完整版本更新日誌與後續規劃。
+- [docs/v2.0.0.md](docs/v2.0.0.md)：`v2.0.0` 雙端自動檢查更新、Android App 內 SHA-256 驗證安裝、GitHub Actions 自動發佈與正式簽章升級指南。
 - [docs/v1.0.0.md](docs/v1.0.0.md)：`v1.0.0` 第一版完整架構、功能、安全設計與實測數據快照文件。
 
 ---

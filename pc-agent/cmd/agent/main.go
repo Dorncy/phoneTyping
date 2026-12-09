@@ -21,6 +21,8 @@ import (
 	"phonetyping/pc-agent/internal/protocol"
 	"phonetyping/pc-agent/internal/server"
 	"phonetyping/pc-agent/internal/tray"
+	"phonetyping/pc-agent/internal/updater"
+	"phonetyping/pc-agent/internal/version"
 )
 
 type agentConfig struct {
@@ -175,13 +177,18 @@ func main() {
 		discover: disc,
 	}
 
+	updChecker := updater.NewChecker(version.Version, "", nil, nil)
+
 	uiSrv := server.NewLocalUIServer(cfg.UIPort, cfg.WSSPort, cfg.DiscoveryPort, authMgr, wssSrv, adbMon, ctrl)
+	uiSrv.SetUpdater(updChecker)
 	if err := uiSrv.Start(); err != nil {
 		log.Fatalf("failed to start local pairing UI: %v", err)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+
+	updChecker.StartBackgroundCheck(ctx, 3*time.Second)
 
 	go adbMon.Run(ctx)
 	go func() {
@@ -190,7 +197,7 @@ func main() {
 		}
 	}()
 
-	fmt.Printf("[OK] phoneTyping pc-agent %s started\n", server.ServerVersion)
+	fmt.Printf("[OK] phoneTyping pc-agent %s started\n", version.Version)
 	fmt.Printf("[OK] Pairing UI: %s\n", uiSrv.URL())
 	fmt.Printf("[OK] WSS Server: %s (usb_only=%v)\n", wssSrv.Addr(), cfg.USBOnly)
 	fmt.Printf("[OK] Cert SHA-256: %s\n", authMgr.CertSHA256())
@@ -246,6 +253,27 @@ func main() {
 		IsAutostart: func() bool {
 			enabled, err := tray.IsAutostartEnabled()
 			return err == nil && enabled
+		},
+		UpdateMenuLabel: func() string {
+			st := updChecker.Status()
+			if st.UpdateAvailable && st.LatestVersion != "" {
+				return fmt.Sprintf("發現新版本 v%s（前往更新）", st.LatestVersion)
+			}
+			return fmt.Sprintf("檢查更新（v%s）", version.Version)
+		},
+		OnCheckUpdate: func() {
+			st := updChecker.Status()
+			if st.UpdateAvailable && updater.IsAllowedReleasePageURL(st.ReleaseURL) {
+				openBrowser(st.ReleaseURL)
+				return
+			}
+			checkCtx, checkCancel := context.WithTimeout(ctx, 8*time.Second)
+			defer checkCancel()
+			if next, err := updChecker.CheckNow(checkCtx); err == nil && next.UpdateAvailable && updater.IsAllowedReleasePageURL(next.ReleaseURL) {
+				openBrowser(next.ReleaseURL)
+				return
+			}
+			openBrowser(uiSrv.URL())
 		},
 		OnExit: func() {
 			shutdown()

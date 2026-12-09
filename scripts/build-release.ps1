@@ -19,6 +19,9 @@
 
 .PARAMETER InstallAndroid
     Automatically install the built arm64-v8a APK onto a connected USB ADB device after building.
+
+.PARAMETER Version
+    Optional semantic version string to inject into the PC binary (defaults to android-app/pubspec.yaml version).
 #>
 param(
     [switch]$PCOnly,
@@ -26,12 +29,28 @@ param(
     [switch]$SkipPC,
     [switch]$SkipAndroid,
     [switch]$RunTests,
-    [switch]$InstallAndroid
+    [switch]$InstallAndroid,
+    [string]$Version = ''
 )
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $distDir = Join-Path $root 'dist'
+
+if ([string]::IsNullOrWhiteSpace($Version)) {
+    $pubspecPath = Join-Path $root 'android-app\pubspec.yaml'
+    if (Test-Path $pubspecPath) {
+        $pubContent = Get-Content -Path $pubspecPath -Raw
+        if ($pubContent -match '(?m)^version:\s*([^\s+#]+)') {
+            $Version = $Matches[1]
+        }
+    }
+    if ([string]::IsNullOrWhiteSpace($Version)) {
+        $Version = '2.0.0'
+    }
+}
+$Version = $Version -replace '^[vV]', ''
+Write-Output "[INFO] Target release version: $Version"
 
 if ($PCOnly -and $AndroidOnly) {
     throw 'Cannot specify both -PCOnly and -AndroidOnly.'
@@ -85,10 +104,11 @@ if (-not $SkipPC) {
             Write-Output '[OK] Go vet and tests passed'
         }
 
-        Write-Output '[INFO] Building slim Windows pc-agent (CGO_ENABLED=0, stripped symbols)...'
+        Write-Output "[INFO] Building slim Windows pc-agent v$Version (CGO_ENABLED=0, stripped symbols)..."
         $outExe = Join-Path $root 'pc-agent\bin\phoneTyping.exe'
         New-Item -ItemType Directory -Force -Path (Split-Path -Parent $outExe) | Out-Null
-        & $goExe build -trimpath -ldflags '-H windowsgui -s -w' -o $outExe .\cmd\agent
+        $ldflags = "-H windowsgui -s -w -X phonetyping/pc-agent/internal/version.Version=$Version"
+        & $goExe build -trimpath -ldflags $ldflags -o $outExe .\cmd\agent
         if ($LASTEXITCODE -ne 0) {
             throw 'Go build failed'
         }
@@ -130,8 +150,8 @@ if (-not $SkipAndroid) {
             Write-Output '[OK] Flutter analyze and tests passed'
         }
 
-        Write-Output '[INFO] Building slim Android release APKs (--split-per-abi, R8 minify + shrinkResources)...'
-        & $flutterBat build apk --release --split-per-abi
+        Write-Output "[INFO] Building slim Android release APKs v$Version (--split-per-abi, R8 minify + shrinkResources)..."
+        & $flutterBat build apk --release --split-per-abi "--build-name=$Version"
         if ($LASTEXITCODE -ne 0) {
             throw 'Flutter APK build failed'
         }
@@ -147,6 +167,13 @@ if (-not $SkipAndroid) {
             $distApk = Join-Path $distDir 'phoneTyping-android-arm64.apk'
             Copy-Item -Force $arm64Apk $distApk
             Write-Output "[OK] Copied arm64 APK to $distApk"
+        }
+
+        $arm32Apk = Join-Path $apkDir 'app-armeabi-v7a-release.apk'
+        if (Test-Path $arm32Apk) {
+            $distArm32Apk = Join-Path $distDir 'phoneTyping-android-armeabi-v7a.apk'
+            Copy-Item -Force $arm32Apk $distArm32Apk
+            Write-Output "[OK] Copied armeabi-v7a APK to $distArm32Apk"
         }
 
         if ($InstallAndroid) {
@@ -165,6 +192,21 @@ if (-not $SkipAndroid) {
     } finally {
         Pop-Location
     }
+}
+
+$checksumTargets = Get-ChildItem -Path $distDir -File | Where-Object {
+    $_.Name -in @('phoneTyping.exe', 'phoneTyping-android-arm64.apk', 'phoneTyping-android-armeabi-v7a.apk')
+} | Sort-Object Name
+
+if ($checksumTargets.Count -gt 0) {
+    $sumLines = foreach ($f in $checksumTargets) {
+        $hash = (Get-FileHash -Path $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+        "$hash  $($f.Name)"
+    }
+    $sumFile = Join-Path $distDir 'SHA256SUMS.txt'
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllLines($sumFile, $sumLines, $utf8NoBom)
+    Write-Output "[OK] Generated $sumFile"
 }
 
 Write-Output "[OK] Packaging complete. Output directory: $distDir"

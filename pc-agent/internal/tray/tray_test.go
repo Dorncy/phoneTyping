@@ -21,8 +21,9 @@ func TestDispatchMenuCommands(t *testing.T) {
 	opened := false
 	toggledUSB := false
 	refreshedADB := false
+	checkedUpdate := false
 
-	wg.Add(3)
+	wg.Add(4)
 	icon := NewTrayIcon(Callbacks{
 		OnOpenUI: func() {
 			opened = true
@@ -36,15 +37,20 @@ func TestDispatchMenuCommands(t *testing.T) {
 			refreshedADB = true
 			wg.Done()
 		},
+		OnCheckUpdate: func() {
+			checkedUpdate = true
+			wg.Done()
+		},
 	})
 
 	icon.dispatchMenuCommand(menuOpenUI)
 	icon.dispatchMenuCommand(menuToggleUSBOnly)
 	icon.dispatchMenuCommand(menuRefreshADB)
+	icon.dispatchMenuCommand(menuCheckUpdate)
 	wg.Wait()
 
-	if !opened || !toggledUSB || !refreshedADB {
-		t.Fatalf("expected all callbacks invoked, got opened=%v usb=%v adb=%v", opened, toggledUSB, refreshedADB)
+	if !opened || !toggledUSB || !refreshedADB || !checkedUpdate {
+		t.Fatalf("expected all callbacks invoked, got opened=%v usb=%v adb=%v update=%v", opened, toggledUSB, refreshedADB, checkedUpdate)
 	}
 }
 
