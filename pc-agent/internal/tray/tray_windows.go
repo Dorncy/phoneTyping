@@ -140,10 +140,11 @@ type Callbacks struct {
  * TrayIcon manages a pure-Go Windows notification area icon and popup menu.
  */
 type TrayIcon struct {
-	cb   Callbacks
-	mu   sync.Mutex
-	hwnd uintptr
-	nid  notifyIconDataW
+	cb            Callbacks
+	mu            sync.Mutex
+	hwnd          uintptr
+	nid           notifyIconDataW
+	quitRequested bool
 }
 
 var (
@@ -176,6 +177,13 @@ func (t *TrayIcon) Run() error {
 		}
 		activeTrayMu.Unlock()
 	}()
+
+	t.mu.Lock()
+	if t.quitRequested {
+		t.mu.Unlock()
+		return nil
+	}
+	t.mu.Unlock()
 
 	hInst, _, _ := procGetModuleHandleW.Call(0)
 	className, _ := syscall.UTF16PtrFromString("phoneTypingTrayWindowClass")
@@ -217,6 +225,11 @@ func (t *TrayIcon) Run() error {
 	copy(nid.SzTip[:], tip)
 
 	t.mu.Lock()
+	if t.quitRequested {
+		t.mu.Unlock()
+		procDestroyWindow.Call(hwnd)
+		return nil
+	}
 	t.hwnd = hwnd
 	t.nid = nid
 	t.mu.Unlock()
@@ -277,6 +290,7 @@ func (t *TrayIcon) UpdateTooltip(text string) {
  */
 func (t *TrayIcon) Quit() {
 	t.mu.Lock()
+	t.quitRequested = true
 	hwnd := t.hwnd
 	t.mu.Unlock()
 	if hwnd != 0 {

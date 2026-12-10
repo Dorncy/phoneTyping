@@ -68,6 +68,8 @@ type App struct {
 	wailsCtx          context.Context
 	appCtx            context.Context
 	quitting          bool
+	startHidden       bool
+	onStarted         func()
 	cfgPath           string
 	defaultReceiveDir string
 	cfg               config.AgentConfig
@@ -116,16 +118,61 @@ func NewApp(
 }
 
 /**
+ * SetStartHidden configures whether the window starts hidden in the system tray.
+ * Default is false so normal desktop launches always appear in the foreground.
+ */
+func (a *App) SetStartHidden(hidden bool) {
+	a.mu.Lock()
+	a.startHidden = hidden
+	a.mu.Unlock()
+}
+
+/**
+ * SetOnStarted registers a hook invoked once inside Wails Startup after single-instance verification.
+ */
+func (a *App) SetOnStarted(fn func()) {
+	a.mu.Lock()
+	a.onStarted = fn
+	a.mu.Unlock()
+}
+
+/**
+ * ShouldShowOnReady reports whether the desktop window should be surfaced on DomReady.
+ */
+func (a *App) ShouldShowOnReady() bool {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return !a.startHidden && !a.quitting
+}
+
+/**
+ * ShouldHideOnClose reports whether closing the window should hide to tray instead of terminating.
+ */
+func (a *App) ShouldHideOnClose() bool {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return !a.quitting
+}
+
+/**
  * Startup is invoked by Wails when the desktop runtime initializes.
  */
 func (a *App) Startup(ctx context.Context) {
 	a.mu.Lock()
 	a.wailsCtx = ctx
 	quitting := a.quitting
+	onStarted := a.onStarted
+	a.onStarted = nil
 	a.mu.Unlock()
 	if quitting {
 		wailsruntime.Quit(ctx)
 		return
+	}
+	if onStarted != nil {
+		onStarted()
+		if !a.ShouldHideOnClose() {
+			return
+		}
 	}
 
 	if a.transferMgr != nil {
@@ -167,16 +214,28 @@ func (a *App) Startup(ctx context.Context) {
 }
 
 /**
+ * DomReady ensures the desktop window is centered and shown in the foreground unless started hidden.
+ */
+func (a *App) DomReady(ctx context.Context) {
+	a.mu.Lock()
+	a.wailsCtx = ctx
+	a.mu.Unlock()
+	if a.ShouldShowOnReady() && ctx != nil {
+		wailsruntime.WindowCenter(ctx)
+		a.bringToFront(ctx)
+	}
+}
+
+/**
  * BeforeClose hides the window to the Windows system tray unless full shutdown was requested.
  */
 func (a *App) BeforeClose(ctx context.Context) bool {
-	a.mu.RLock()
-	quitting := a.quitting
-	a.mu.RUnlock()
-	if quitting {
+	if !a.ShouldHideOnClose() {
 		return false
 	}
-	wailsruntime.WindowHide(ctx)
+	if ctx != nil {
+		wailsruntime.WindowHide(ctx)
+	}
 	return true
 }
 
@@ -201,9 +260,47 @@ func (a *App) ShowWindow() {
 	ctx := a.wailsCtx
 	a.mu.RUnlock()
 	if ctx != nil {
-		wailsruntime.WindowUnminimise(ctx)
-		wailsruntime.WindowShow(ctx)
+		a.bringToFront(ctx)
 	}
+}
+
+/**
+ * MinimizeWindow minimizes the standalone window to the Windows taskbar without hiding it in the tray.
+ */
+func (a *App) MinimizeWindow() {
+	a.mu.RLock()
+	ctx := a.wailsCtx
+	a.mu.RUnlock()
+	if ctx != nil {
+		wailsruntime.WindowMinimise(ctx)
+	}
+}
+
+/**
+ * ToggleMaximiseWindow toggles between maximized and restored window states and returns the resulting state.
+ */
+func (a *App) ToggleMaximiseWindow() bool {
+	a.mu.RLock()
+	ctx := a.wailsCtx
+	a.mu.RUnlock()
+	if ctx == nil {
+		return false
+	}
+	wailsruntime.WindowToggleMaximise(ctx)
+	return wailsruntime.WindowIsMaximised(ctx)
+}
+
+/**
+ * IsWindowMaximised reports whether the standalone desktop window is currently maximized.
+ */
+func (a *App) IsWindowMaximised() bool {
+	a.mu.RLock()
+	ctx := a.wailsCtx
+	a.mu.RUnlock()
+	if ctx == nil {
+		return false
+	}
+	return wailsruntime.WindowIsMaximised(ctx)
 }
 
 /**
@@ -216,6 +313,15 @@ func (a *App) HideToTray() {
 	if ctx != nil {
 		wailsruntime.WindowHide(ctx)
 	}
+}
+
+func (a *App) bringToFront(ctx context.Context) {
+	if wailsruntime.WindowIsMinimised(ctx) {
+		wailsruntime.WindowUnminimise(ctx)
+	}
+	wailsruntime.WindowShow(ctx)
+	wailsruntime.WindowSetAlwaysOnTop(ctx, true)
+	wailsruntime.WindowSetAlwaysOnTop(ctx, false)
 }
 
 /**

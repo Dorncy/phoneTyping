@@ -75,3 +75,40 @@ func TestDesktopAppCustomReceiveDirAndPCToPhoneGuard(t *testing.T) {
 		t.Fatal("expected non-empty embedded QR data URL")
 	}
 }
+
+func TestDesktopAppWindowLifecycleVisibility(t *testing.T) {
+	app := NewApp(context.Background(), "", "", config.Default(""), nil, nil, nil, nil, nil, nil)
+
+	// Default launch must surface in foreground on the taskbar (never hidden in tray).
+	if !app.ShouldShowOnReady() {
+		t.Fatal("expected ShouldShowOnReady=true on default launch")
+	}
+	if !app.ShouldHideOnClose() {
+		t.Fatal("expected ShouldHideOnClose=true before quit is requested")
+	}
+	if !app.BeforeClose(nil) {
+		t.Fatal("expected BeforeClose=true (intercept close to hide in tray) when not quitting")
+	}
+
+	// Explicit --hidden launch suppresses initial foreground surfacing.
+	app.SetStartHidden(true)
+	if app.ShouldShowOnReady() {
+		t.Fatal("expected ShouldShowOnReady=false when startHidden is enabled")
+	}
+	app.SetStartHidden(false)
+	if !app.ShouldShowOnReady() {
+		t.Fatal("expected ShouldShowOnReady=true once startHidden is cleared")
+	}
+
+	// RequestQuit allows BeforeClose to terminate and stops DomReady surfacing.
+	app.RequestQuit()
+	if app.ShouldShowOnReady() {
+		t.Fatal("expected ShouldShowOnReady=false after RequestQuit")
+	}
+	if app.ShouldHideOnClose() {
+		t.Fatal("expected ShouldHideOnClose=false after RequestQuit")
+	}
+	if app.BeforeClose(nil) {
+		t.Fatal("expected BeforeClose=false after RequestQuit so process terminates cleanly")
+	}
+}

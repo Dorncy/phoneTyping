@@ -104,10 +104,6 @@ func main() {
 	}, nil, nil, nil)
 	wssSrv.SetTransferManager(transferMgr)
 
-	if err := wssSrv.Start(); err != nil {
-		log.Fatalf("failed to start WSS/HTTPS server: %v", err)
-	}
-
 	adbPath := adb.DetectDefaultADBPath(cfg.ADBPath)
 	adbMon := adb.NewMonitor(cfg.WSSPort, adbPath, nil)
 
@@ -123,31 +119,40 @@ func main() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	go transferMgr.CleanupStalePartFiles()
-	go func() {
-		pruneTicker := time.NewTicker(5 * time.Minute)
-		defer pruneTicker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-pruneTicker.C:
-				transferMgr.PruneExpiredSessions()
+	startServices := func() error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err := wssSrv.Start(); err != nil {
+			return err
+		}
+		go transferMgr.CleanupStalePartFiles()
+		go func() {
+			pruneTicker := time.NewTicker(5 * time.Minute)
+			defer pruneTicker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-pruneTicker.C:
+					transferMgr.PruneExpiredSessions()
+				}
 			}
-		}
-	}()
-	updChecker.StartBackgroundCheck(ctx, 3*time.Second)
-	go adbMon.Run(ctx)
-	go func() {
-		if err := disc.Run(ctx); err != nil {
-			log.Printf("discovery responder stopped with error: %v", err)
-		}
-	}()
+		}()
+		updChecker.StartBackgroundCheck(ctx, 3*time.Second)
+		go adbMon.Run(ctx)
+		go func() {
+			if err := disc.Run(ctx); err != nil {
+				log.Printf("discovery responder stopped with error: %v", err)
+			}
+		}()
 
-	fmt.Printf("[OK] phoneTyping pc-agent %s started\n", version.Version)
-	fmt.Printf("[OK] WSS/Transfer Server: %s (usb_only=%v)\n", wssSrv.Addr(), cfg.USBOnly)
-	fmt.Printf("[OK] Media Receive Dir: %s\n", transferMgr.Policy().ReceiveDir)
-	fmt.Printf("[OK] Cert SHA-256: %s\n", authMgr.CertSHA256())
+		fmt.Printf("[OK] phoneTyping pc-agent %s started\n", version.Version)
+		fmt.Printf("[OK] WSS/Transfer Server: %s (usb_only=%v)\n", wssSrv.Addr(), cfg.USBOnly)
+		fmt.Printf("[OK] Media Receive Dir: %s\n", transferMgr.Policy().ReceiveDir)
+		fmt.Printf("[OK] Cert SHA-256: %s\n", authMgr.CertSHA256())
+		return nil
+	}
 
 	desktopApp := desktop.NewApp(
 		ctx,
@@ -161,6 +166,7 @@ func main() {
 		updChecker,
 		transferMgr,
 	)
+	desktopApp.SetStartHidden(*startHidden)
 
 	var shutdownOnce sync.Once
 	shutdown := func() {
@@ -178,6 +184,9 @@ func main() {
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
 
 	if *headless {
+		if err := startServices(); err != nil {
+			log.Fatalf("failed to start WSS/HTTPS server: %v", err)
+		}
 		<-sigCh
 		shutdown()
 		return
@@ -239,47 +248,82 @@ func main() {
 		},
 	})
 
-	go func() {
-		if err := trayIcon.Run(); err != nil {
-			log.Printf("system tray exited with error: %v", err)
-		}
-	}()
+	var trayStartedMu sync.Mutex
+	trayStarted := false
+	trayDone := make(chan struct{})
+	var trayDoneOnce sync.Once
+	markTrayDone := func() {
+		trayDoneOnce.Do(func() { close(trayDone) })
+	}
 
-	go func() {
-		ticker := time.NewTicker(3 * time.Second)
-		defer ticker.Stop()
-		lastTip := ""
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				clients := wssSrv.ActiveClients()
-				var tip string
-				if len(clients) > 0 {
-					ch := "Wi-Fi"
-					if clients[0].Channel == protocol.ChannelUSB {
-						ch = "USB"
+	stopTray := func() {
+		trayStartedMu.Lock()
+		started := trayStarted
+		trayStartedMu.Unlock()
+		if !started {
+			return
+		}
+		trayIcon.Quit()
+		select {
+		case <-trayDone:
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+
+	// Defer network listener and system tray startup until Wails confirms this is the single instance.
+	desktopApp.SetOnStarted(func() {
+		if err := startServices(); err != nil {
+			log.Printf("failed to start WSS/HTTPS server: %v", err)
+			desktopApp.RequestQuit()
+			return
+		}
+		trayStartedMu.Lock()
+		trayStarted = true
+		trayStartedMu.Unlock()
+
+		go func() {
+			defer markTrayDone()
+			if err := trayIcon.Run(); err != nil {
+				log.Printf("system tray exited with error: %v", err)
+			}
+		}()
+
+		go func() {
+			ticker := time.NewTicker(3 * time.Second)
+			defer ticker.Stop()
+			lastTip := ""
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					clients := wssSrv.ActiveClients()
+					var tip string
+					if len(clients) > 0 {
+						ch := "Wi-Fi"
+						if clients[0].Channel == protocol.ChannelUSB {
+							ch = "USB"
+						}
+						tip = fmt.Sprintf("phoneTyping｜已連線 %d 台（%s）", len(clients), ch)
+					} else if desktopApp.IsUSBOnlyMode() {
+						tip = "phoneTyping｜待命中（僅 USB 模式）"
+					} else {
+						tip = "phoneTyping｜待命中（USB + Wi-Fi）"
 					}
-					tip = fmt.Sprintf("phoneTyping｜已連線 %d 台（%s）", len(clients), ch)
-				} else if desktopApp.IsUSBOnlyMode() {
-					tip = "phoneTyping｜待命中（僅 USB 模式）"
-				} else {
-					tip = "phoneTyping｜待命中（USB + Wi-Fi）"
-				}
-				if tip != lastTip {
-					trayIcon.UpdateTooltip(tip)
-					lastTip = tip
+					if tip != lastTip {
+						trayIcon.UpdateTooltip(tip)
+						lastTip = tip
+					}
 				}
 			}
-		}
-	}()
+		}()
+	})
 
 	go func() {
 		<-sigCh
-		shutdown()
-		trayIcon.Quit()
 		desktopApp.RequestQuit()
+		stopTray()
+		shutdown()
 	}()
 
 	distFS, err := fs.Sub(desktopAssets, "frontend/dist")
@@ -287,14 +331,20 @@ func main() {
 		log.Fatalf("failed to load embedded desktop assets: %v", err)
 	}
 
+	bgColour := &options.RGBA{R: 245, G: 240, B: 230, A: 255}
+	if cfg.Theme == config.ThemeDark {
+		bgColour = &options.RGBA{R: 14, G: 17, B: 23, A: 255}
+	}
+
 	if err := wails.Run(&options.App{
 		Title:            "phoneTyping",
-		Width:            980,
-		Height:           660,
-		MinWidth:         820,
+		Width:            1000,
+		Height:           680,
+		MinWidth:         840,
 		MinHeight:        560,
+		Frameless:        true,
 		StartHidden:      *startHidden,
-		BackgroundColour: &options.RGBA{R: 245, G: 240, B: 230, A: 255},
+		BackgroundColour: bgColour,
 		AssetServer: &assetserver.Options{
 			Assets: distFS,
 		},
@@ -304,20 +354,28 @@ func main() {
 			CSSDropProperty:    "--wails-drop-target",
 			CSSDropValue:       "drop",
 		},
+		SingleInstanceLock: &options.SingleInstanceLock{
+			UniqueId: "com.phonetyping.pc-agent.v3",
+			OnSecondInstanceLaunch: func(_ options.SecondInstanceData) {
+				desktopApp.ShowWindow()
+			},
+		},
 		OnStartup:     desktopApp.Startup,
+		OnDomReady:    desktopApp.DomReady,
 		OnBeforeClose: desktopApp.BeforeClose,
 		Bind: []any{
 			desktopApp,
 		},
 		Windows: &windows.Options{
-			WebviewIsTransparent: false,
-			WindowIsTranslucent:  false,
-			Theme:                windows.SystemDefault,
+			WebviewIsTransparent:              false,
+			WindowIsTranslucent:               false,
+			DisableFramelessWindowDecorations: false,
+			Theme:                             windows.SystemDefault,
 		},
 	}); err != nil {
 		log.Printf("desktop window exited with error: %v", err)
 	}
 
-	trayIcon.Quit()
+	stopTray()
 	shutdown()
 }

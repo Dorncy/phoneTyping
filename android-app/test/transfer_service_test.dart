@@ -5,6 +5,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:phone_typing/core/app_theme.dart';
@@ -219,6 +220,8 @@ class _FakeMediaBridge implements MediaPlatformBridge {
   final Map<String, Uint8List> _uriContents;
   List<PickedMediaItem> nextPickMediaResult = const <PickedMediaItem>[];
   List<PickedMediaItem> nextPickFilesResult = const <PickedMediaItem>[];
+  Object? nextPickMediaError;
+  Object? nextPickFilesError;
   List<PickedMediaItem> coldSharedItems = const <PickedMediaItem>[];
   void Function(List<PickedMediaItem> items)? _sharedHandler;
   final List<Map<String, dynamic>> savedDownloads = <Map<String, dynamic>>[];
@@ -229,10 +232,22 @@ class _FakeMediaBridge implements MediaPlatformBridge {
   }
 
   @override
-  Future<List<PickedMediaItem>> pickMedia() async => nextPickMediaResult;
+  Future<List<PickedMediaItem>> pickMedia() async {
+    final err = nextPickMediaError;
+    if (err != null) {
+      throw err;
+    }
+    return nextPickMediaResult;
+  }
 
   @override
-  Future<List<PickedMediaItem>> pickFiles() async => nextPickFilesResult;
+  Future<List<PickedMediaItem>> pickFiles() async {
+    final err = nextPickFilesError;
+    if (err != null) {
+      throw err;
+    }
+    return nextPickFilesResult;
+  }
 
   @override
   Future<Uint8List> readUriChunk({
@@ -1131,6 +1146,292 @@ void main() {
         expect(bridge.savedDownloads.first['bytes'], fullBytes);
       },
     );
+
+    test(
+      'stages picked media and files without starting HTTP upload, deduplicates by URI, and supports remove/clear',
+      () async {
+        final storage = await StorageService.create();
+        final transport = _TransferFakeTransport();
+        final manager = ConnectionManager(
+          clientId: 'android-tx-stage',
+          initialPairedPc: pairedPc,
+          backoffPolicy: BackoffPolicy(jitterRatio: 0.0, random: Random(11)),
+          discoveryService: _NoopDiscovery(),
+          heartbeatInterval: const Duration(minutes: 5),
+          connector: ({
+            required String host,
+            required int port,
+            required String expectedCertSha256,
+            required Duration timeout,
+          }) async => transport,
+        );
+        addTearDown(manager.dispose);
+        await manager.connect();
+
+        var httpRequestCount = 0;
+        final bridge = _FakeMediaBridge(cacheDir: tempDir);
+        const photoItem = PickedMediaItem(
+          uri: 'content://media/external/images/501',
+          name: 'IMG_501.jpg',
+          size: 4096,
+          mime: 'image/jpeg',
+          kind: TransferMediaKind.photo,
+        );
+        const videoItem = PickedMediaItem(
+          uri: 'content://media/external/video/502',
+          name: 'CLIP_502.mp4',
+          size: 8192,
+          mime: 'video/mp4',
+          kind: TransferMediaKind.video,
+        );
+        const fileItem = PickedMediaItem(
+          uri: 'content://documents/503',
+          name: 'report.pdf',
+          size: 2048,
+          mime: 'application/pdf',
+          kind: TransferMediaKind.file,
+        );
+
+        final service = TransferService(
+          connectionManager: manager,
+          storageService: storage,
+          bridge: bridge,
+          httpClientFactory: ({
+            required String expectedCertSha256,
+            required Duration timeout,
+          }) {
+            return _TransferFakeHttpClient((_) async {
+              httpRequestCount++;
+              return const _ScriptedHttpReply(statusCode: 500);
+            });
+          },
+        );
+        addTearDown(service.dispose);
+
+        var notifications = 0;
+        service.addListener(() => notifications++);
+
+        bridge.nextPickMediaResult = const <PickedMediaItem>[
+          photoItem,
+          videoItem,
+          photoItem, // Duplicate within the same picker result.
+        ];
+        final mediaPickResult = await service.pickMediaToStage();
+        expect(mediaPickResult.picked.length, 3);
+        expect(mediaPickResult.addedCount, 2);
+        expect(service.hasStagedItems, isTrue);
+        expect(service.stagedItems.length, 2);
+        expect(service.stagedTotalBytes, 4096 + 8192);
+        expect(service.activeOrPendingBadgeCount, 2);
+        expect(service.items, isEmpty);
+        expect(httpRequestCount, 0);
+        expect(notifications, 1);
+
+        // Picking again with one duplicate and one new file only adds the new item.
+        bridge.nextPickFilesResult = const <PickedMediaItem>[
+          photoItem,
+          fileItem,
+        ];
+        final filePickResult = await service.pickFilesToStage();
+        expect(filePickResult.picked.length, 2);
+        expect(filePickResult.addedCount, 1);
+        expect(service.stagedItems.length, 3);
+        expect(service.stagedTotalBytes, 4096 + 8192 + 2048);
+        expect(service.activeOrPendingBadgeCount, 3);
+        expect(httpRequestCount, 0);
+        expect(notifications, 2);
+
+        // Explicit stagePickedItems with only duplicates returns 0 and does not notify.
+        expect(service.stagePickedItems(const <PickedMediaItem>[photoItem]), 0);
+        expect(notifications, 2);
+
+        // Removing a single item updates stagedItems and total bytes.
+        service.removeStagedItem(videoItem.uri);
+        expect(service.stagedItems.map((e) => e.uri).toList(), <String>[
+          photoItem.uri,
+          fileItem.uri,
+        ]);
+        expect(service.stagedTotalBytes, 4096 + 2048);
+        expect(notifications, 3);
+
+        // Clearing removes all remaining staged items.
+        service.clearStagedItems();
+        expect(service.hasStagedItems, isFalse);
+        expect(service.stagedItems, isEmpty);
+        expect(service.stagedTotalBytes, 0);
+        expect(service.activeOrPendingBadgeCount, 0);
+        expect(notifications, 4);
+        expect(httpRequestCount, 0);
+      },
+    );
+
+    test(
+      'commitStagedItems preserves staged items and sends no HTTP requests when disconnected, then uploads after connecting',
+      () async {
+        final storage = await StorageService.create();
+        final transport = _TransferFakeTransport(initialChunkSizeBytes: 65536);
+        final manager = ConnectionManager(
+          clientId: 'android-tx-commit-guard',
+          initialPairedPc: pairedPc,
+          backoffPolicy: BackoffPolicy(jitterRatio: 0.0, random: Random(12)),
+          discoveryService: _NoopDiscovery(),
+          heartbeatInterval: const Duration(minutes: 5),
+          connector: ({
+            required String host,
+            required int port,
+            required String expectedCertSha256,
+            required Duration timeout,
+          }) async => transport,
+        );
+        addTearDown(manager.dispose);
+
+        final fileBytes = makeDeterministicBytes(4096, 33);
+        const mediaUri = 'content://media/external/images/601';
+        final bridge = _FakeMediaBridge(
+          cacheDir: tempDir,
+          uriContents: <String, Uint8List>{mediaUri: fileBytes},
+        );
+
+        var httpRequestCount = 0;
+        final service = TransferService(
+          connectionManager: manager,
+          storageService: storage,
+          bridge: bridge,
+          httpClientFactory: ({
+            required String expectedCertSha256,
+            required Duration timeout,
+          }) {
+            return _TransferFakeHttpClient((req) async {
+              httpRequestCount++;
+              if (req.method == 'POST' &&
+                  req.uri.path == '/api/v1/transfer/upload/init') {
+                return _ScriptedHttpReply(
+                  statusCode: 200,
+                  bodyBytes: utf8.encode(
+                    jsonEncode(<String, dynamic>{
+                      'transfer_id': 'up-commit-1',
+                      'ticket': 'ticket-commit-1',
+                      'accepted_offset': 0,
+                      'chunk_size_bytes': 65536,
+                    }),
+                  ),
+                );
+              }
+              if (req.method == 'PUT' &&
+                  req.uri.path == '/api/v1/transfer/upload/up-commit-1/chunk') {
+                return const _ScriptedHttpReply(statusCode: 200);
+              }
+              if (req.method == 'POST' &&
+                  req.uri.path ==
+                      '/api/v1/transfer/upload/up-commit-1/complete') {
+                return const _ScriptedHttpReply(statusCode: 200);
+              }
+              return const _ScriptedHttpReply(statusCode: 404);
+            });
+          },
+        );
+        addTearDown(service.dispose);
+
+        service.stagePickedItems(<PickedMediaItem>[
+          PickedMediaItem(
+            uri: mediaUri,
+            name: 'offline_photo.jpg',
+            size: fileBytes.length,
+            mime: 'image/jpeg',
+            kind: TransferMediaKind.photo,
+          ),
+        ]);
+
+        // Disconnected: commitStagedItems must return 0 and preserve stagedItems.
+        expect(manager.snapshot.isConnected, isFalse);
+        final committedOffline = await service.commitStagedItems();
+        expect(committedOffline, 0);
+        expect(service.stagedItems.length, 1);
+        expect(service.items, isEmpty);
+        expect(httpRequestCount, 0);
+
+        // Connect and commit: clears stagedItems and uploads completely without badge flickering to 0.
+        await manager.connect();
+        final badgeSnapshotsDuringCommit = <int>[];
+        void recordBadge() {
+          badgeSnapshotsDuringCommit.add(service.activeOrPendingBadgeCount);
+        }
+
+        service.addListener(recordBadge);
+        final committedOnline = await service.commitStagedItems();
+        service.removeListener(recordBadge);
+
+        expect(committedOnline, 1);
+        expect(badgeSnapshotsDuringCommit, isNotEmpty);
+        expect(badgeSnapshotsDuringCommit.first, 1);
+        expect(service.stagedItems, isEmpty);
+        await service.idle;
+
+        expect(service.items.length, 1);
+        expect(service.items.first.state, TransferItemState.completed);
+        expect(httpRequestCount, 3); // init + 1 chunk + complete
+      },
+    );
+
+    test(
+      'cold-start Share Sheet items enter stagedItems without auto-uploading and flag pending tab focus',
+      () async {
+        final storage = await StorageService.create();
+        final transport = _TransferFakeTransport();
+        final manager = ConnectionManager(
+          clientId: 'android-tx-cold-share',
+          initialPairedPc: pairedPc,
+          backoffPolicy: BackoffPolicy(jitterRatio: 0.0, random: Random(13)),
+          discoveryService: _NoopDiscovery(),
+          heartbeatInterval: const Duration(minutes: 5),
+          connector: ({
+            required String host,
+            required int port,
+            required String expectedCertSha256,
+            required Duration timeout,
+          }) async => transport,
+        );
+        addTearDown(manager.dispose);
+        await manager.connect();
+
+        var httpRequestCount = 0;
+        final bridge = _FakeMediaBridge(cacheDir: tempDir)
+          ..coldSharedItems = const <PickedMediaItem>[
+            PickedMediaItem(
+              uri: 'content://media/external/images/701',
+              name: 'cold_shared.png',
+              size: 5120,
+              mime: 'image/png',
+              kind: TransferMediaKind.photo,
+            ),
+          ];
+
+        final service = TransferService(
+          connectionManager: manager,
+          storageService: storage,
+          bridge: bridge,
+          httpClientFactory: ({
+            required String expectedCertSha256,
+            required Duration timeout,
+          }) {
+            return _TransferFakeHttpClient((_) async {
+              httpRequestCount++;
+              return const _ScriptedHttpReply(statusCode: 500);
+            });
+          },
+        );
+        addTearDown(service.dispose);
+
+        await service.initialize();
+
+        expect(service.stagedItems.length, 1);
+        expect(service.stagedItems.first.name, 'cold_shared.png');
+        expect(service.items, isEmpty);
+        expect(httpRequestCount, 0);
+        expect(service.consumePendingShareFocus(), isTrue);
+        expect(service.consumePendingShareFocus(), isFalse);
+      },
+    );
   });
 
   group('Transfer UI & Settings widget tests', () {
@@ -1398,10 +1699,171 @@ void main() {
     );
 
     testWidgets(
-      'HomePage defaults to Input tab, switches cleanly to Transfer tab, and auto-switches on Share Sheet items',
+      'TransferPage stages picked media, supports removing an item, and uploads only after tapping send button',
       (tester) async {
         final storage = await StorageService.create();
-        final transport = _TransferFakeTransport();
+        final transport = _TransferFakeTransport(initialChunkSizeBytes: 65536);
+        final manager = ConnectionManager(
+          clientId: 'android-ui-stage',
+          initialPairedPc: pairedPc,
+          backoffPolicy: BackoffPolicy(jitterRatio: 0.0, random: Random(14)),
+          discoveryService: _NoopDiscovery(),
+          heartbeatInterval: const Duration(minutes: 5),
+          connector: ({
+            required String host,
+            required int port,
+            required String expectedCertSha256,
+            required Duration timeout,
+          }) async => transport,
+        );
+        addTearDown(manager.dispose);
+
+        final photoBytes = makeDeterministicBytes(4096, 21);
+        final videoBytes = makeDeterministicBytes(8192, 22);
+        const photoUri = 'content://media/external/images/801';
+        const videoUri = 'content://media/external/video/802';
+
+        final bridge = _FakeMediaBridge(
+          cacheDir: tempDir,
+          uriContents: <String, Uint8List>{
+            photoUri: photoBytes,
+            videoUri: videoBytes,
+          },
+        )..nextPickMediaResult = <PickedMediaItem>[
+            PickedMediaItem(
+              uri: photoUri,
+              name: 'sunset.jpg',
+              size: photoBytes.length,
+              mime: 'image/jpeg',
+              kind: TransferMediaKind.photo,
+            ),
+            PickedMediaItem(
+              uri: videoUri,
+              name: 'beach.mp4',
+              size: videoBytes.length,
+              mime: 'video/mp4',
+              kind: TransferMediaKind.video,
+            ),
+          ];
+
+        final uploadedNames = <String>[];
+        var httpRequestCount = 0;
+        final service = TransferService(
+          connectionManager: manager,
+          storageService: storage,
+          bridge: bridge,
+          httpClientFactory: ({
+            required String expectedCertSha256,
+            required Duration timeout,
+          }) {
+            return _TransferFakeHttpClient((req) async {
+              httpRequestCount++;
+              if (req.method == 'POST' &&
+                  req.uri.path == '/api/v1/transfer/upload/init') {
+                final decoded =
+                    jsonDecode(utf8.decode(req.bodyBytes))
+                        as Map<String, dynamic>;
+                uploadedNames.add(decoded['name'] as String);
+                return _ScriptedHttpReply(
+                  statusCode: 200,
+                  bodyBytes: utf8.encode(
+                    jsonEncode(<String, dynamic>{
+                      'transfer_id': 'up-ui-${uploadedNames.length}',
+                      'ticket': 'ticket-ui-${uploadedNames.length}',
+                      'accepted_offset': 0,
+                      'chunk_size_bytes': 65536,
+                    }),
+                  ),
+                );
+              }
+              if (req.method == 'PUT' && req.uri.path.endsWith('/chunk')) {
+                return const _ScriptedHttpReply(statusCode: 200);
+              }
+              if (req.method == 'POST' && req.uri.path.endsWith('/complete')) {
+                return const _ScriptedHttpReply(statusCode: 200);
+              }
+              return const _ScriptedHttpReply(statusCode: 404);
+            });
+          },
+        );
+        addTearDown(service.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildPhoneTypingTheme(),
+            home: Scaffold(
+              body: TransferPage(
+                connectionManager: manager,
+                transferService: service,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('staged_outbound_card')), findsNothing);
+
+        // Tap pick media while disconnected -> stages 2 items without sending any HTTP request.
+        await tester.tap(find.byKey(const Key('pick_media_button')));
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('staged_outbound_card')), findsOneWidget);
+        expect(find.byKey(const Key('send_staged_items_button')), findsOneWidget);
+        expect(find.text('sunset.jpg'), findsOneWidget);
+        expect(find.text('beach.mp4'), findsOneWidget);
+        expect(find.text('送出（2）'), findsOneWidget);
+        expect(
+          find.text('尚未連線至電腦，連線後即可按「送出」開始傳送'),
+          findsOneWidget,
+        );
+        final disabledSendBtn = tester.widget<FilledButton>(
+          find.byKey(const Key('send_staged_items_button')),
+        );
+        expect(disabledSendBtn.onPressed, isNull);
+        expect(httpRequestCount, 0);
+        expect(service.items, isEmpty);
+
+        // Remove the first staged item -> only beach.mp4 remains.
+        await tester.tap(find.byKey(const Key('remove_staged_0')));
+        await tester.pumpAndSettle();
+
+        expect(find.text('sunset.jpg'), findsNothing);
+        expect(find.text('beach.mp4'), findsOneWidget);
+        expect(find.text('送出（1）'), findsOneWidget);
+        expect(httpRequestCount, 0);
+
+        // Connect PC -> send button becomes enabled and warning disappears.
+        await tester.runAsync(() => manager.connect());
+        await tester.pumpAndSettle();
+
+        expect(
+          find.text('尚未連線至電腦，連線後即可按「送出」開始傳送'),
+          findsNothing,
+        );
+        final enabledSendBtn = tester.widget<FilledButton>(
+          find.byKey(const Key('send_staged_items_button')),
+        );
+        expect(enabledSendBtn.onPressed, isNotNull);
+
+        // Tap send -> staged card disappears and upload completes for beach.mp4 only.
+        await tester.tap(find.byKey(const Key('send_staged_items_button')));
+        await tester.runAsync(() => service.idle);
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('staged_outbound_card')), findsNothing);
+        expect(service.stagedItems, isEmpty);
+        expect(uploadedNames, <String>['beach.mp4']);
+        expect(service.items.length, 1);
+        expect(service.items.first.state, TransferItemState.completed);
+        expect(httpRequestCount, 3);
+      },
+    );
+
+    testWidgets(
+      'HomePage defaults to Input tab, switches cleanly to Transfer tab, stages Share Sheet items with badge, and uploads only on send',
+      (tester) async {
+        final storage = await StorageService.create();
+        final transport = _TransferFakeTransport(initialChunkSizeBytes: 65536);
         final manager = ConnectionManager(
           clientId: 'android-home-nav',
           initialPairedPc: pairedPc,
@@ -1423,6 +1885,7 @@ void main() {
           cacheDir: tempDir,
           uriContents: <String, Uint8List>{sharedUri: fileBytes},
         );
+        var httpRequestCount = 0;
         final service = TransferService(
           connectionManager: manager,
           storageService: storage,
@@ -1431,9 +1894,30 @@ void main() {
             required String expectedCertSha256,
             required Duration timeout,
           }) {
-            return _TransferFakeHttpClient(
-              (_) async => const _ScriptedHttpReply(statusCode: 500),
-            );
+            return _TransferFakeHttpClient((req) async {
+              httpRequestCount++;
+              if (req.method == 'POST' &&
+                  req.uri.path == '/api/v1/transfer/upload/init') {
+                return _ScriptedHttpReply(
+                  statusCode: 200,
+                  bodyBytes: utf8.encode(
+                    jsonEncode(<String, dynamic>{
+                      'transfer_id': 'up-share-1',
+                      'ticket': 'ticket-share-1',
+                      'accepted_offset': 0,
+                      'chunk_size_bytes': 65536,
+                    }),
+                  ),
+                );
+              }
+              if (req.method == 'PUT' && req.uri.path.endsWith('/chunk')) {
+                return const _ScriptedHttpReply(statusCode: 200);
+              }
+              if (req.method == 'POST' && req.uri.path.endsWith('/complete')) {
+                return const _ScriptedHttpReply(statusCode: 200);
+              }
+              return const _ScriptedHttpReply(statusCode: 404);
+            });
           },
         );
         addTearDown(service.dispose);
@@ -1456,6 +1940,7 @@ void main() {
         expect(find.byKey(const Key('typing_input_field')), findsOneWidget);
         expect(find.byKey(const Key('transfer_page_view')), findsNothing);
         expect(find.byKey(const Key('home_bottom_nav')), findsOneWidget);
+        expect(find.byKey(const Key('nav_transfer_badge')), findsNothing);
 
         // Tap Transfer tab -> shows TransferPage.
         await tester.tap(find.byKey(const Key('nav_tab_transfer')));
@@ -1468,7 +1953,10 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.byKey(const Key('typing_input_field')), findsOneWidget);
 
-        // Warm-start Share Sheet arrival automatically switches to Transfer tab!
+        // Connect PC, then warm-start Share Sheet arrival switches to Transfer tab and stages without auto-uploading!
+        await tester.runAsync(() => manager.connect());
+        await tester.pumpAndSettle();
+
         bridge.pushWarmSharedItems(<PickedMediaItem>[
           PickedMediaItem(
             uri: sharedUri,
@@ -1481,7 +1969,193 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.byKey(const Key('transfer_page_view')), findsOneWidget);
+        expect(find.byKey(const Key('staged_outbound_card')), findsOneWidget);
         expect(find.text('shared_photo.jpg'), findsOneWidget);
+        expect(find.byKey(const Key('nav_transfer_badge')), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('nav_transfer_badge')),
+            matching: find.text('1'),
+          ),
+          findsOneWidget,
+        );
+        expect(service.stagedItems.length, 1);
+        expect(service.items, isEmpty);
+        expect(httpRequestCount, 0);
+
+        // Tap explicit Send button -> begins and finishes upload.
+        await tester.tap(find.byKey(const Key('send_staged_items_button')));
+        await tester.runAsync(() => service.idle);
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('staged_outbound_card')), findsNothing);
+        expect(find.byKey(const Key('nav_transfer_badge')), findsNothing);
+        expect(service.items.length, 1);
+        expect(service.items.first.state, TransferItemState.completed);
+        expect(httpRequestCount, 3);
+      },
+    );
+
+    testWidgets(
+      'TransferPage renders staged card cleanly on 360x720 narrow viewport and add-more sheet picks files',
+      (tester) async {
+        tester.view.physicalSize = const Size(360, 720);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final storage = await StorageService.create();
+        final transport = _TransferFakeTransport();
+        final manager = ConnectionManager(
+          clientId: 'android-ui-narrow',
+          initialPairedPc: pairedPc,
+          backoffPolicy: BackoffPolicy(jitterRatio: 0.0, random: Random(15)),
+          discoveryService: _NoopDiscovery(),
+          heartbeatInterval: const Duration(minutes: 5),
+          connector: ({
+            required String host,
+            required int port,
+            required String expectedCertSha256,
+            required Duration timeout,
+          }) async => transport,
+        );
+        addTearDown(manager.dispose);
+        await tester.runAsync(() => manager.connect());
+
+        final bridge = _FakeMediaBridge(cacheDir: tempDir)
+          ..nextPickMediaResult = const <PickedMediaItem>[
+            PickedMediaItem(
+              uri: 'content://media/external/images/901',
+              name: 'very_long_camera_photo_name_2026_12_10.jpg',
+              size: 2048576,
+              mime: 'image/jpeg',
+              kind: TransferMediaKind.photo,
+            ),
+          ]
+          ..nextPickFilesResult = const <PickedMediaItem>[
+            PickedMediaItem(
+              uri: 'content://documents/902',
+              name: 'project_specs_v3.pdf',
+              size: 1048576,
+              mime: 'application/pdf',
+              kind: TransferMediaKind.file,
+            ),
+          ];
+
+        final service = TransferService(
+          connectionManager: manager,
+          storageService: storage,
+          bridge: bridge,
+        );
+        addTearDown(service.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildPhoneTypingTheme(),
+            home: Scaffold(
+              body: TransferPage(
+                connectionManager: manager,
+                transferService: service,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('pick_media_button')));
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        expect(find.byKey(const Key('staged_outbound_card')), findsOneWidget);
+        expect(find.byKey(const Key('add_more_staged_button')), findsOneWidget);
+        expect(find.byKey(const Key('send_staged_items_button')), findsOneWidget);
+
+        // Tap "繼續新增" -> opens bottom sheet offering both media and arbitrary file pickers.
+        await tester.tap(find.byKey(const Key('add_more_staged_button')));
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('add_more_pick_media_option')), findsOneWidget);
+        expect(find.byKey(const Key('add_more_pick_files_option')), findsOneWidget);
+
+        // Choose arbitrary file picker from sheet -> stages file without error or overflow.
+        await tester.tap(find.byKey(const Key('add_more_pick_files_option')));
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        expect(service.stagedItems.length, 2);
+        expect(find.text('project_specs_v3.pdf'), findsOneWidget);
+        expect(find.text('送出（2）'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'TransferPage silently ignores PICKER_BUSY PlatformException and shows SnackBar for other picker errors',
+      (tester) async {
+        final storage = await StorageService.create();
+        final transport = _TransferFakeTransport();
+        final manager = ConnectionManager(
+          clientId: 'android-ui-busy',
+          initialPairedPc: pairedPc,
+          backoffPolicy: BackoffPolicy(jitterRatio: 0.0, random: Random(16)),
+          discoveryService: _NoopDiscovery(),
+          heartbeatInterval: const Duration(minutes: 5),
+          connector: ({
+            required String host,
+            required int port,
+            required String expectedCertSha256,
+            required Duration timeout,
+          }) async => transport,
+        );
+        addTearDown(manager.dispose);
+
+        final bridge = _FakeMediaBridge(cacheDir: tempDir)
+          ..nextPickMediaError = PlatformException(
+            code: 'PICKER_BUSY',
+            message: 'Another picker is active',
+          )
+          ..nextPickFilesError = PlatformException(
+            code: 'PICKER_BUSY',
+            message: 'Another picker is active',
+          );
+
+        final service = TransferService(
+          connectionManager: manager,
+          storageService: storage,
+          bridge: bridge,
+        );
+        addTearDown(service.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildPhoneTypingTheme(),
+            home: Scaffold(
+              body: TransferPage(
+                connectionManager: manager,
+                transferService: service,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // PICKER_BUSY on media picker -> silent return, no SnackBar.
+        await tester.tap(find.byKey(const Key('pick_media_button')));
+        await tester.pumpAndSettle();
+        expect(find.text('開啟系統相簿失敗，請稍後再試'), findsNothing);
+
+        // PICKER_BUSY on file picker -> silent return, no SnackBar.
+        await tester.tap(find.byKey(const Key('pick_files_button')));
+        await tester.pumpAndSettle();
+        expect(find.text('開啟檔案選擇器失敗，請稍後再試'), findsNothing);
+
+        // Non-busy PlatformException -> shows error SnackBar.
+        bridge.nextPickFilesError = PlatformException(
+          code: 'IO_ERROR',
+          message: 'Document picker failed',
+        );
+        await tester.tap(find.byKey(const Key('pick_files_button')));
+        await tester.pumpAndSettle();
+        expect(find.text('開啟檔案選擇器失敗，請稍後再試'), findsOneWidget);
       },
     );
   });

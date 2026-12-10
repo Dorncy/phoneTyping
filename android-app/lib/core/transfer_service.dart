@@ -302,6 +302,22 @@ class _TransferFailedException implements Exception {
 }
 
 /**
+ * Result of picking local media or files into the outbound staging list.
+ */
+class StagePickResult {
+  /**
+   * Creates an immutable StagePickResult with raw picked items and deduplicated added count.
+   */
+  const StagePickResult({
+    required this.picked,
+    required this.addedCount,
+  });
+
+  final List<PickedMediaItem> picked;
+  final int addedCount;
+}
+
+/**
  * Bidirectional media and file transfer engine operating over the paired PC's pinned HTTPS data plane.
  */
 class TransferService extends ChangeNotifier {
@@ -350,6 +366,7 @@ class TransferService extends ChangeNotifier {
   bool _hasPendingShareFocus = false;
   int _itemSequence = 0;
 
+  final List<PickedMediaItem> _stagedItems = <PickedMediaItem>[];
   final List<TransferQueueItem> _items = <TransferQueueItem>[];
   final List<TransferOffer> _pendingIncomingOffers = <TransferOffer>[];
   final Set<String> _cancelledItemIds = <String>{};
@@ -410,11 +427,28 @@ class TransferService extends ChangeNotifier {
   }
 
   /**
-   * Returns the badge count of active transfers plus visible pending incoming offers.
+   * Returns all staged outbound items awaiting explicit user confirmation before upload (unmodifiable).
+   */
+  List<PickedMediaItem> get stagedItems =>
+      List<PickedMediaItem>.unmodifiable(_stagedItems);
+
+  /**
+   * Returns the combined byte size of all staged outbound items.
+   */
+  int get stagedTotalBytes =>
+      _stagedItems.fold<int>(0, (sum, item) => sum + item.size);
+
+  /**
+   * Returns true when one or more outbound items are staged and waiting to be sent.
+   */
+  bool get hasStagedItems => _stagedItems.isNotEmpty;
+
+  /**
+   * Returns the badge count of active transfers, visible pending incoming offers, and staged outbound items.
    */
   int get activeOrPendingBadgeCount {
     final activeCount = visibleItems.where((item) => item.state.isActive).length;
-    return activeCount + visiblePendingOffers.length;
+    return activeCount + visiblePendingOffers.length + _stagedItems.length;
   }
 
   /**
@@ -451,17 +485,7 @@ class TransferService extends ChangeNotifier {
       return;
     }
     _initialized = true;
-    _bridge.setOnSharedItemsHandler((sharedItems) {
-      if (sharedItems.isEmpty || _disposed) {
-        return;
-      }
-      unawaited(enqueuePickedItems(sharedItems));
-      if (onSharedItemsArrived != null) {
-        onSharedItemsArrived!.call();
-      } else {
-        _hasPendingShareFocus = true;
-      }
-    });
+    _bridge.setOnSharedItemsHandler(_handleSharedItems);
 
     try {
       await _bridge.cleanupOldTransfers();
@@ -475,18 +499,25 @@ class TransferService extends ChangeNotifier {
     try {
       final coldShared = await _bridge.consumeSharedItems();
       if (coldShared.isNotEmpty && !_disposed) {
-        unawaited(enqueuePickedItems(coldShared));
-        if (onSharedItemsArrived != null) {
-          onSharedItemsArrived!.call();
-        } else {
-          _hasPendingShareFocus = true;
-        }
+        _handleSharedItems(coldShared);
       }
     } catch (error) {
       developer.log(
         'Failed to consume cold-start shared items: $error',
         name: 'phoneTyping.transfer',
       );
+    }
+  }
+
+  void _handleSharedItems(List<PickedMediaItem> sharedItems) {
+    if (sharedItems.isEmpty || _disposed) {
+      return;
+    }
+    stagePickedItems(sharedItems);
+    if (onSharedItemsArrived != null) {
+      onSharedItemsArrived!.call();
+    } else {
+      _hasPendingShareFocus = true;
     }
   }
 
@@ -517,6 +548,104 @@ class TransferService extends ChangeNotifier {
     _confirmBeforeReceiveFromPc = enabled;
     await _storageService.saveConfirmBeforeReceiveFromPc(enabled);
     _notifySafe();
+  }
+
+  /**
+   * Adds picked media/file items to the outbound staging list, deduplicating by URI without starting upload.
+   * Returns the number of newly added items.
+   */
+  int stagePickedItems(List<PickedMediaItem> items) {
+    if (_disposed || items.isEmpty) {
+      return 0;
+    }
+    final existingUris = _stagedItems.map((item) => item.uri).toSet();
+    var added = 0;
+    for (final item in items) {
+      if (item.uri.isEmpty || !existingUris.add(item.uri)) {
+        continue;
+      }
+      _stagedItems.add(item);
+      added++;
+    }
+    if (added > 0) {
+      _notifySafe();
+    }
+    return added;
+  }
+
+  /**
+   * Removes a single staged outbound item identified by its content URI.
+   */
+  void removeStagedItem(String uri) {
+    if (_disposed || _stagedItems.isEmpty) {
+      return;
+    }
+    final before = _stagedItems.length;
+    _stagedItems.removeWhere((item) => item.uri == uri);
+    if (_stagedItems.length != before) {
+      _notifySafe();
+    }
+  }
+
+  /**
+   * Clears all staged outbound items without affecting active or completed queue entries.
+   */
+  void clearStagedItems() {
+    if (_disposed || _stagedItems.isEmpty) {
+      return;
+    }
+    _stagedItems.clear();
+    _notifySafe();
+  }
+
+  /**
+   * Launches the system photo/video picker and stages selected items without starting upload immediately.
+   */
+  Future<StagePickResult> pickMediaToStage() async {
+    final picked = await _bridge.pickMedia();
+    final addedCount = (picked.isNotEmpty && !_disposed)
+        ? stagePickedItems(picked)
+        : 0;
+    return StagePickResult(
+      picked: List<PickedMediaItem>.unmodifiable(picked),
+      addedCount: addedCount,
+    );
+  }
+
+  /**
+   * Launches the system document picker and stages selected files without starting upload immediately.
+   */
+  Future<StagePickResult> pickFilesToStage() async {
+    final picked = await _bridge.pickFiles();
+    final addedCount = (picked.isNotEmpty && !_disposed)
+        ? stagePickedItems(picked)
+        : 0;
+    return StagePickResult(
+      picked: List<PickedMediaItem>.unmodifiable(picked),
+      addedCount: addedCount,
+    );
+  }
+
+  /**
+   * Commits all staged outbound items into the upload queue when connected to the paired PC.
+   * Preserves staged items and returns 0 if the list is empty or the PC is disconnected.
+   */
+  Future<int> commitStagedItems() async {
+    if (_disposed || _stagedItems.isEmpty) {
+      return 0;
+    }
+    final snapshot = _connectionManager.snapshot;
+    final host = snapshot.activeHost;
+    if (!snapshot.isConnected ||
+        snapshot.pairedPc == null ||
+        host == null ||
+        host.isEmpty) {
+      return 0;
+    }
+    final toSend = List<PickedMediaItem>.from(_stagedItems);
+    _stagedItems.clear();
+    await enqueuePickedItems(toSend);
+    return toSend.length;
   }
 
   /**

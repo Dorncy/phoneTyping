@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/app_theme.dart';
@@ -59,30 +60,139 @@ class TransferPage extends StatelessWidget {
 
   Future<void> _pickMedia(BuildContext context) async {
     try {
-      await transferService.pickAndEnqueueMedia();
+      final result = await transferService.pickMediaToStage();
+      if (!context.mounted || result.picked.isEmpty) {
+        return;
+      }
+      _showSnackBar(
+        context,
+        result.addedCount > 0
+            ? '已加入待傳送清單（${result.addedCount} 項），請按「送出」開始傳送'
+            : '所選項目已在待傳送清單中',
+      );
+    } on PlatformException catch (ex) {
+      if (ex.code == 'PICKER_BUSY') {
+        return;
+      }
+      if (context.mounted) {
+        _showSnackBar(context, '開啟系統相簿失敗，請稍後再試');
+      }
     } catch (_) {
       if (context.mounted) {
-        ScaffoldMessenger.of(context)
-          ..hideCurrentSnackBar()
-          ..showSnackBar(
-            const SnackBar(content: Text('開啟系統相簿失敗，請稍後再試')),
-          );
+        _showSnackBar(context, '開啟系統相簿失敗，請稍後再試');
       }
     }
   }
 
   Future<void> _pickFiles(BuildContext context) async {
     try {
-      await transferService.pickAndEnqueueFiles();
+      final result = await transferService.pickFilesToStage();
+      if (!context.mounted || result.picked.isEmpty) {
+        return;
+      }
+      _showSnackBar(
+        context,
+        result.addedCount > 0
+            ? '已加入待傳送清單（${result.addedCount} 項），請按「送出」開始傳送'
+            : '所選項目已在待傳送清單中',
+      );
+    } on PlatformException catch (ex) {
+      if (ex.code == 'PICKER_BUSY') {
+        return;
+      }
+      if (context.mounted) {
+        _showSnackBar(context, '開啟檔案選擇器失敗，請稍後再試');
+      }
     } catch (_) {
       if (context.mounted) {
-        ScaffoldMessenger.of(context)
-          ..hideCurrentSnackBar()
-          ..showSnackBar(
-            const SnackBar(content: Text('開啟檔案選擇器失敗，請稍後再試')),
-          );
+        _showSnackBar(context, '開啟檔案選擇器失敗，請稍後再試');
       }
     }
+  }
+
+  Future<void> _showAddMoreSheet(BuildContext context) async {
+    final palette = AppPalette.of(context);
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: palette.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder: (sheetContext) {
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                ListTile(
+                  key: const Key('add_more_pick_media_option'),
+                  leading: Icon(
+                    Icons.photo_library_rounded,
+                    color: palette.accent,
+                  ),
+                  title: Text(
+                    '選擇照片／影片',
+                    style: TextStyle(
+                      fontWeight: FontWeight.w600,
+                      color: palette.textPrimary,
+                    ),
+                  ),
+                  subtitle: Text(
+                    '系統相簿多選・原畫質',
+                    style: TextStyle(color: palette.textMuted),
+                  ),
+                  onTap: () {
+                    Navigator.of(sheetContext).pop();
+                    unawaited(_pickMedia(context));
+                  },
+                ),
+                ListTile(
+                  key: const Key('add_more_pick_files_option'),
+                  leading: Icon(
+                    Icons.folder_open_rounded,
+                    color: palette.accent,
+                  ),
+                  title: Text(
+                    '選擇任意檔案',
+                    style: TextStyle(
+                      fontWeight: FontWeight.w600,
+                      color: palette.textPrimary,
+                    ),
+                  ),
+                  subtitle: Text(
+                    '文件／壓縮檔・上限 4GB',
+                    style: TextStyle(color: palette.textMuted),
+                  ),
+                  onTap: () {
+                    Navigator.of(sheetContext).pop();
+                    unawaited(_pickFiles(context));
+                  },
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Future<void> _commitStagedItems(BuildContext context) async {
+    final sentCount = await transferService.commitStagedItems();
+    if (!context.mounted) {
+      return;
+    }
+    if (sentCount > 0) {
+      _showSnackBar(context, '已開始傳送 $sentCount 個項目');
+    } else if (transferService.hasStagedItems) {
+      _showSnackBar(context, '尚未連線至電腦，待傳送清單已保留');
+    }
+  }
+
+  void _showSnackBar(BuildContext context, String message) {
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
   }
 
   @override
@@ -98,6 +208,8 @@ class TransferPage extends StatelessWidget {
       builder: (context, _) {
         final snapshot = connectionManager.snapshot;
         final isBidirectional = transferService.isBidirectionalEnabled;
+        final stagedItems = transferService.stagedItems;
+        final stagedTotalBytes = transferService.stagedTotalBytes;
         final offers = transferService.visiblePendingOffers;
         final visibleItems = transferService.visibleItems;
         final hasFinishedItems = visibleItems.any((item) => !item.state.isActive);
@@ -110,6 +222,16 @@ class TransferPage extends StatelessWidget {
             _buildChannelHeaderRow(palette, snapshot),
             const SizedBox(height: 12),
             _buildActionGrid(context, palette),
+            if (stagedItems.isNotEmpty) ...<Widget>[
+              const SizedBox(height: 12),
+              _buildStagedOutboundCard(
+                context: context,
+                palette: palette,
+                stagedItems: stagedItems,
+                totalBytes: stagedTotalBytes,
+                isConnected: snapshot.isConnected,
+              ),
+            ],
             const SizedBox(height: 10),
             _buildShareTipCard(palette),
             if (isBidirectional && offers.isNotEmpty) ...<Widget>[
@@ -318,6 +440,249 @@ class TransferPage extends StatelessWidget {
     );
   }
 
+  Widget _buildStagedOutboundCard({
+    required BuildContext context,
+    required AppPalette palette,
+    required List<PickedMediaItem> stagedItems,
+    required int totalBytes,
+    required bool isConnected,
+  }) {
+    final accentTitleColor = palette.isDark
+        ? palette.accent
+        : palette.accentSecondary;
+
+    return Container(
+      key: const Key('staged_outbound_card'),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: palette.surface,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: palette.accent.withValues(alpha: palette.isDark ? 0.65 : 0.55),
+          width: 1.4,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Icon(
+                Icons.upload_file_rounded,
+                size: 18,
+                color: palette.accent,
+              ),
+              const SizedBox(width: 7),
+              Expanded(
+                child: Text(
+                  '待傳送清單（${stagedItems.length} 項・共 ${formatTransferBytes(totalBytes)}）',
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w700,
+                    color: accentTitleColor,
+                  ),
+                ),
+              ),
+              TextButton(
+                key: const Key('clear_staged_button'),
+                style: TextButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 4,
+                  ),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                onPressed: transferService.clearStagedItems,
+                child: const Text('清空', style: TextStyle(fontSize: 12.5)),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 240),
+            child: ListView.separated(
+              shrinkWrap: true,
+              primary: false,
+              itemCount: stagedItems.length,
+              separatorBuilder: (_, _) => const Divider(height: 12),
+              itemBuilder: (context, index) => _buildStagedItemRow(
+                palette,
+                stagedItems[index],
+                index,
+              ),
+            ),
+          ),
+          if (!isConnected) ...<Widget>[
+            const SizedBox(height: 10),
+            Container(
+              key: const Key('staged_disconnected_notice'),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: palette.warning.withValues(
+                  alpha: palette.isDark ? 0.16 : 0.10,
+                ),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: palette.warning.withValues(alpha: 0.45),
+                ),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Icon(
+                    Icons.info_outline_rounded,
+                    size: 16,
+                    color: palette.warning,
+                  ),
+                  const SizedBox(width: 7),
+                  Expanded(
+                    child: Text(
+                      '尚未連線至電腦，連線後即可按「送出」開始傳送',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: palette.textPrimary,
+                        height: 1.35,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+          const SizedBox(height: 12),
+          Row(
+            children: <Widget>[
+              Expanded(
+                flex: 2,
+                child: OutlinedButton.icon(
+                  key: const Key('add_more_staged_button'),
+                  style: OutlinedButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 10,
+                    ),
+                  ),
+                  onPressed: () => unawaited(_showAddMoreSheet(context)),
+                  icon: const Icon(Icons.add_rounded, size: 18),
+                  label: const Text(
+                    '繼續新增',
+                    maxLines: 1,
+                    softWrap: false,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                flex: 3,
+                child: FilledButton.icon(
+                  key: const Key('send_staged_items_button'),
+                  style: FilledButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 10,
+                    ),
+                  ),
+                  onPressed: isConnected
+                      ? () => unawaited(_commitStagedItems(context))
+                      : null,
+                  icon: const Icon(Icons.send_rounded, size: 17),
+                  label: Text(
+                    '送出（${stagedItems.length}）',
+                    maxLines: 1,
+                    softWrap: false,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildStagedItemRow(
+    AppPalette palette,
+    PickedMediaItem item,
+    int index,
+  ) {
+    final IconData iconData;
+    final String kindLabel;
+    final Color badgeColor;
+    switch (item.kind) {
+      case TransferMediaKind.photo:
+        iconData = Icons.image_rounded;
+        kindLabel = '照片';
+        badgeColor = palette.accent;
+      case TransferMediaKind.video:
+        iconData = Icons.videocam_rounded;
+        kindLabel = '影片';
+        badgeColor = palette.usbGreen;
+      case TransferMediaKind.file:
+        iconData = Icons.insert_drive_file_rounded;
+        kindLabel = '檔案';
+        badgeColor = palette.wifiBlue;
+    }
+
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: <Widget>[
+        Container(
+          width: 34,
+          height: 34,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: badgeColor.withValues(alpha: palette.isDark ? 0.18 : 0.12),
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: Icon(iconData, size: 18, color: badgeColor),
+        ),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Text(
+                item.name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w600,
+                  color: palette.textPrimary,
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                '$kindLabel · ${formatTransferBytes(item.size)}',
+                style: TextStyle(
+                  fontSize: 11.5,
+                  color: palette.textMuted,
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(width: 4),
+        IconButton(
+          key: Key('remove_staged_$index'),
+          tooltip: '移除此項',
+          visualDensity: VisualDensity.compact,
+          constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+          padding: EdgeInsets.zero,
+          onPressed: () => transferService.removeStagedItem(item.uri),
+          icon: Icon(
+            Icons.close_rounded,
+            size: 18,
+            color: palette.textMuted,
+          ),
+        ),
+      ],
+    );
+  }
+
   Widget _buildShareTipCard(AppPalette palette) {
     return Container(
       key: const Key('share_sheet_tip_card'),
@@ -338,7 +703,7 @@ class TransferPage extends StatelessWidget {
           const SizedBox(width: 8),
           Expanded(
             child: Text(
-              '提示：也可在手機相簿勾選照片，按「分享 → phoneTyping」直接傳送到電腦。',
+              '提示：也可在手機相簿勾選照片，按「分享 → phoneTyping」加入待傳送清單，確認後再送出至電腦。',
               style: TextStyle(
                 fontSize: 12,
                 color: palette.textMuted,

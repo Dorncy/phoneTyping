@@ -13,6 +13,27 @@
 
 ---
 
+## [3.0.1] - 2026-12-10
+
+優化 PC 獨立桌面視窗外框與前景啟動體驗，並為 Android 媒體／檔案傳輸新增「待傳送清單」與明確「送出」確認步驟；同步完成 10 項獨立程式碼審查修補與 3 項變異驗證。
+
+### 優化與體驗改進（Changed & Fixed）
+- **PC 端無邊框獨立桌面視窗重設計與啟動前景顯示修正**：
+  - 啟用 Wails v2 `Frameless: true`（保留 Windows 11 原生圓角、陰影與邊緣縮放），預設視窗調整為 `1000 × 680`（最小 `840 × 560`），啟動背景色依深／淺色主題動態匹配避免閃屏。
+  - 前端改採 214 px 貫通左側欄（含可拖曳／雙擊最大化品牌頂欄與停用原生圖片拖曳）＋單層 46 px 整合自訂標題列，內建 Windows 11 SVG 最小化（縮至工作列）／最大化（含 `resize` 100 ms 防抖同步圖示）／關閉（縮至系統匣）視窗控制鈕與深淺色主題切換鈕。
+  - 啟用 Wails `SingleInstanceLock` 並將網路監聽、系統匣與背景監控延後至 `OnStartup` 確認取得單實例鎖後執行，重複啟動 `phoneTyping.exe` 將直接喚醒既有視窗至前景，不再搶埠閃退；喚醒時僅於最小化狀態呼叫 `WindowUnminimise`，避免誤還原已最大化視窗。
+  - 強化 `TrayIcon` 生命週期同步：補上 `quitRequested` 初始化競態防護與 `trayDone`（上限 500 ms）同步等待 `NIM_DELETE`，並調整 `SIGINT`/`SIGTERM` 退出順序，消除退出時殘留幽靈系統匣圖示。
+- **Android 端媒體／檔案待傳送清單與明確送出確認流程**：
+  - `TransferService` 與 `TransferPage` 導入「**待傳送清單**」暫存階段（依 URI 去重並忽略空 URI），無論由「選照片／影片」、「選任意檔案」或冷／溫啟動 Android Share Sheet 進入，皆先集中於待傳送清單卡片顯示項目與總容量，支援逐筆移除、清空與「繼續新增」（底部選單可續選照片／影片或任意檔案）。
+  - 需由使用者明確點擊「**送出（N）**」才開始上傳；未連線時自動停用按鈕並保留清單，已連線提交採單次通知原子入隊，確保導覽列徽章計數（含待傳送數）連貫不歸零閃爍。
+  - 針對 360 dp 窄螢幕調整操作鈕比例與單行省略避免溢位、設定內層清單 `primary: false` 避免捲動衝突，並靜默忽略原生重複點擊選擇器回傳之 `PlatformException(code: 'PICKER_BUSY')`。
+
+### 測試與審查（Testing & Review）
+- **雙端回歸驗證**：Go `go vet ./...` 0 問題、12 個測試套件全數通過（含新增 `TestDesktopAppWindowLifecycleVisibility`）且 Wails `-tags 'desktop,production'` 建置通過；Flutter `flutter analyze` 0 issues、`flutter test` 擴增至 **76 / 76 全數通過**。
+- **獨立程式碼審查與變異驗證**：完成 0 High / 5 Medium / 5 Low 共 10 項審查發現之全數修補，並於測試全綠後針對 3 項核心判斷邏輯（Go `ShouldShowOnReady`、Dart `pickMediaToStage` 暫存行為與 `commitStagedItems` 離線防線）執行變異驗證，**3 / 3 全數成功擊殺**並還原複測通過。
+
+---
+
 ## [3.0.0] - 2026-12-10
 
 全面升級 PC 端為 **Wails v2 獨立 Windows 桌面軟體**（告別外部瀏覽器控制台），並新增 **USB 與 Wi-Fi 雙通道加密媒體與檔案傳輸**（手機 → 電腦預設開啟、電腦 → 手機雙端預設關閉），同步完成 15 項獨立程式碼審查修補與 5 項核心邏輯變異驗證。
