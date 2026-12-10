@@ -13,6 +13,23 @@
 
 ---
 
+## [3.0.2] - 2026-12-10
+
+為 Android「待傳送清單」新增**長按向上懸浮預覽**（高清照片縮圖、影片封面＋時長膠囊、一般檔案完整名稱），鬆開即收起；同步完成 8 項獨立程式碼審查修補、1 項併發邊界修復與 2 項核心邏輯變異驗證。
+
+### 新增功能與體驗改進（Added & Changed）
+- **Android 待傳送清單長按向上懸浮預覽（原畫質不變、零阻塞上傳）**：
+  - 原生橋接 `com.phonetyping.phone_typing/media` 新增 `loadMediaPreview(uri, kind, maxSizePx)` 方法，配置獨立 `previewExecutor`（與背景上傳分塊讀取 `ioExecutor` 隔離，不互相排隊阻塞），嚴格檢核 `content://` scheme 與 `maxSizePx` 區間 `[64, 1024]`（預設 `720`）；照片於 API 29+ 優先以 `ContentResolver.loadThumbnail` 載入並自動轉換 `Bitmap.Config.HARDWARE` 為軟體 `ARGB_8888`，失敗時降級至 `BitmapFactory` `inSampleSize` 降採樣＋`ExifInterface` 方向校正；影片透過 `MediaMetadataRetriever` 擷取正值 `durationMs` 與縮放關鍵影格（失敗時 API 29+ 降級 `loadThumbnail`）並隔離縮圖編碼異常以保留影片時長。
+  - `TransferService` 新增 `MediaPreviewData`、非可空 24 筆 LRU 記憶體快取（`peekStagedItemPreview` 同步命中零閃爍）與併發 `Completer` 去重（`loadStagedItemPreview`）；非媒體檔案絕不呼叫原生，失敗／空結果絕不負快取以便重試，並於移除、清空、送出與 `dispose()` 時自動清理快取與結束未完請求。
+  - `TransferPage` 於待傳送清單頂部加上精簡提示「長按項目向上預覽內容，鬆開即收起」，長按觸發震動回饋與 140 ms 向上彈出淡入浮層卡片：照片顯示高清縮圖與解析度、影片顯示封面＋中央播放標記＋右下角 `MM:SS`／`H:MM:SS` 時長膠囊、一般檔案顯示未截斷完整檔名與 MIME；浮層優先向上懸浮於手指上方並依空間於 `184–260 dp` 自適應縮放，整層包覆 `IgnorePointer` 並維護單一活躍擁有者，鬆開、取消、視窗尺寸變化或元件卸載一律執行 `entry.remove()`＋`entry.dispose()` 零洩漏。
+- **版本號升級**：同步更新雙端與打包腳本預設版號至 `3.0.2`（Android `3.0.2+5`）。
+
+### 測試與審查（Testing & Review）
+- **雙端回歸驗證**：PC 端 `go vet ./...` 0 問題、12 個 Go 測試套件全數通過；Android 端 `flutter analyze` 0 issues、`flutter test` 擴增至 **79 / 79 全數通過**（涵蓋時長格式化、自適應與超矮視窗定位、LRU 淘汰與不負快取、併發去重與 `dispose()` 喚醒、照片／影片／檔案長按懸浮預覽與鬆開／取消收起）。
+- **獨立程式碼審查與變異驗證**：完成 1 High（`H1`）、4 Medium（`M2`–`M5`）與 3 Low（`L6`–`L8`）共 8 項審查發現之全數修補，並同步修復由邊界測試捕獲之 `dispose()` 首筆請求者喚醒問題；於測試全綠後針對 2 項核心互動與定位判斷邏輯（`onLongPressEnd` 鬆開收起、`computeFloatingPreviewPlacement` 向上懸浮定位）執行變異驗證，**2 / 2 全數成功擊殺**並還原複測通過。
+
+---
+
 ## [3.0.1] - 2026-12-10
 
 優化 PC 獨立桌面視窗外框與前景啟動體驗，並為 Android 媒體／檔案傳輸新增「待傳送清單」與明確「送出」確認步驟；同步完成 10 項獨立程式碼審查修補與 3 項變異驗證。

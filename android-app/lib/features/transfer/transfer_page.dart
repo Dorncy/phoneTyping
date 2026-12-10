@@ -43,6 +43,112 @@ String formatTransferSpeed(double bytesPerSec) {
 }
 
 /**
+ * Formats a media duration in milliseconds as MM:SS or H:MM:SS.
+ */
+String formatMediaDuration(int durationMs) {
+  if (durationMs < 0) {
+    return '';
+  }
+  final totalSeconds = durationMs ~/ 1000;
+  final hours = totalSeconds ~/ 3600;
+  final minutes = (totalSeconds % 3600) ~/ 60;
+  final seconds = totalSeconds % 60;
+  final mm = minutes.toString().padLeft(2, '0');
+  final ss = seconds.toString().padLeft(2, '0');
+  if (hours > 0) {
+    return '$hours:$mm:$ss';
+  }
+  return '$mm:$ss';
+}
+
+/**
+ * Computed upward-floating preview card vertical bounds.
+ */
+class FloatingPreviewPlacement {
+  /**
+   * Creates a FloatingPreviewPlacement with final [top] offset and [height].
+   */
+  const FloatingPreviewPlacement({
+    required this.top,
+    required this.height,
+  });
+
+  final double top;
+  final double height;
+}
+
+/**
+ * Computes the vertical [top] and adaptive [height] for an upward-floating preview card anchored above a staged row.
+ * Prefers floating directly above [anchorTop] (shrinking down to [minAboveHeight] when needed so top-of-list items
+ * still float above the user's finger), and flips below [anchorBottom] only if vertical room above is too tight.
+ */
+FloatingPreviewPlacement computeFloatingPreviewPlacement({
+  required double anchorTop,
+  required double anchorBottom,
+  required double preferredHeight,
+  required double minAboveHeight,
+  required double screenHeight,
+  required double topSafePadding,
+  required double bottomSafePadding,
+  double gap = 10.0,
+}) {
+  final safePreferred = preferredHeight > 0.0 ? preferredHeight : 0.0;
+  final safeMinAbove = minAboveHeight <= safePreferred
+      ? (minAboveHeight > 0.0 ? minAboveHeight : 0.0)
+      : safePreferred;
+  final minTop = topSafePadding + 10.0;
+  final usableBottom = screenHeight - bottomSafePadding - 10.0;
+  final availableAbove = anchorTop - gap - minTop;
+
+  if (availableAbove >= safeMinAbove && safePreferred > 0.0) {
+    final effectiveHeight = availableAbove < safePreferred
+        ? availableAbove
+        : safePreferred;
+    final top = anchorTop - gap - effectiveHeight;
+    return FloatingPreviewPlacement(top: top, height: effectiveHeight);
+  }
+
+  final availableBelow = usableBottom - (anchorBottom + gap);
+  if (availableBelow >= safeMinAbove && safePreferred > 0.0) {
+    final effectiveHeight = availableBelow < safePreferred
+        ? availableBelow
+        : safePreferred;
+    return FloatingPreviewPlacement(
+      top: anchorBottom + gap,
+      height: effectiveHeight,
+    );
+  }
+
+  final safeUsable = usableBottom > minTop ? usableBottom - minTop : 0.0;
+  final maxHeight = safeUsable < safePreferred ? safeUsable : safePreferred;
+  return FloatingPreviewPlacement(top: minTop, height: maxHeight);
+}
+
+/**
+ * Convenience wrapper returning the computed vertical top offset for a fixed-height floating preview card.
+ */
+double computeFloatingPreviewTop({
+  required double anchorTop,
+  required double anchorBottom,
+  required double previewHeight,
+  required double screenHeight,
+  required double topSafePadding,
+  required double bottomSafePadding,
+  double gap = 10.0,
+}) {
+  return computeFloatingPreviewPlacement(
+    anchorTop: anchorTop,
+    anchorBottom: anchorBottom,
+    preferredHeight: previewHeight,
+    minAboveHeight: previewHeight,
+    screenHeight: screenHeight,
+    topSafePadding: topSafePadding,
+    bottomSafePadding: bottomSafePadding,
+    gap: gap,
+  ).top;
+}
+
+/**
  * Body view for the Transfer tab, allowing Phone-to-PC uploads and optional bidirectional PC-to-Phone receives.
  */
 class TransferPage extends StatelessWidget {
@@ -498,6 +604,15 @@ class TransferPage extends StatelessWidget {
               ),
             ],
           ),
+          const SizedBox(height: 2),
+          Text(
+            '長按項目向上預覽內容，鬆開即收起',
+            key: const Key('staged_preview_hint'),
+            style: TextStyle(
+              fontSize: 11.5,
+              color: palette.textMuted,
+            ),
+          ),
           const SizedBox(height: 8),
           ConstrainedBox(
             constraints: const BoxConstraints(maxHeight: 240),
@@ -506,10 +621,12 @@ class TransferPage extends StatelessWidget {
               primary: false,
               itemCount: stagedItems.length,
               separatorBuilder: (_, _) => const Divider(height: 12),
-              itemBuilder: (context, index) => _buildStagedItemRow(
-                palette,
-                stagedItems[index],
-                index,
+              itemBuilder: (context, index) => _StagedPreviewableItemRow(
+                key: ValueKey<String>(stagedItems[index].uri),
+                palette: palette,
+                item: stagedItems[index],
+                index: index,
+                transferService: transferService,
               ),
             ),
           ),
@@ -600,86 +717,6 @@ class TransferPage extends StatelessWidget {
           ),
         ],
       ),
-    );
-  }
-
-  Widget _buildStagedItemRow(
-    AppPalette palette,
-    PickedMediaItem item,
-    int index,
-  ) {
-    final IconData iconData;
-    final String kindLabel;
-    final Color badgeColor;
-    switch (item.kind) {
-      case TransferMediaKind.photo:
-        iconData = Icons.image_rounded;
-        kindLabel = '照片';
-        badgeColor = palette.accent;
-      case TransferMediaKind.video:
-        iconData = Icons.videocam_rounded;
-        kindLabel = '影片';
-        badgeColor = palette.usbGreen;
-      case TransferMediaKind.file:
-        iconData = Icons.insert_drive_file_rounded;
-        kindLabel = '檔案';
-        badgeColor = palette.wifiBlue;
-    }
-
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.center,
-      children: <Widget>[
-        Container(
-          width: 34,
-          height: 34,
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            color: badgeColor.withValues(alpha: palette.isDark ? 0.18 : 0.12),
-            borderRadius: BorderRadius.circular(8),
-          ),
-          child: Icon(iconData, size: 18, color: badgeColor),
-        ),
-        const SizedBox(width: 10),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Text(
-                item.name,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 13.5,
-                  fontWeight: FontWeight.w600,
-                  color: palette.textPrimary,
-                ),
-              ),
-              const SizedBox(height: 2),
-              Text(
-                '$kindLabel · ${formatTransferBytes(item.size)}',
-                style: TextStyle(
-                  fontSize: 11.5,
-                  color: palette.textMuted,
-                ),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(width: 4),
-        IconButton(
-          key: Key('remove_staged_$index'),
-          tooltip: '移除此項',
-          visualDensity: VisualDensity.compact,
-          constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
-          padding: EdgeInsets.zero,
-          onPressed: () => transferService.removeStagedItem(item.uri),
-          icon: Icon(
-            Icons.close_rounded,
-            size: 18,
-            color: palette.textMuted,
-          ),
-        ),
-      ],
     );
   }
 
@@ -1081,5 +1118,640 @@ class TransferPage extends StatelessWidget {
       default:
         return '傳輸失敗（${item.errorCode ?? 'ERROR'}），可點擊重試';
     }
+  }
+}
+
+/**
+ * Staged outbound list row supporting press-and-hold upward floating preview that dismisses on release.
+ */
+class _StagedPreviewableItemRow extends StatefulWidget {
+  /**
+   * Creates a staged item row wired to [transferService] for thumbnail loading and item removal.
+   */
+  const _StagedPreviewableItemRow({
+    super.key,
+    required this.palette,
+    required this.item,
+    required this.index,
+    required this.transferService,
+  });
+
+  final AppPalette palette;
+  final PickedMediaItem item;
+  final int index;
+  final TransferService transferService;
+
+  @override
+  State<_StagedPreviewableItemRow> createState() =>
+      _StagedPreviewableItemRowState();
+}
+
+class _StagedPreviewableItemRowState extends State<_StagedPreviewableItemRow>
+    with WidgetsBindingObserver {
+  static _StagedPreviewableItemRowState? _activePreviewOwner;
+
+  OverlayEntry? _previewEntry;
+  MediaPreviewData? _previewData;
+  bool _isLoadingPreview = false;
+  bool _isPreviewActive = false;
+  int _previewSessionId = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeMetrics() {
+    if (_previewEntry != null) {
+      _dismissPreview();
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant _StagedPreviewableItemRow oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.item.uri != widget.item.uri) {
+      _dismissPreview(updateState: false);
+    }
+  }
+
+  @override
+  void deactivate() {
+    _dismissPreview(updateState: false);
+    super.deactivate();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _dismissPreview(updateState: false);
+    super.dispose();
+  }
+
+  void _openPreview() {
+    final overlay = Overlay.maybeOf(context, rootOverlay: true);
+    final renderBox = context.findRenderObject() as RenderBox?;
+    if (overlay == null || renderBox == null || !renderBox.hasSize) {
+      return;
+    }
+
+    if (_activePreviewOwner != null && _activePreviewOwner != this) {
+      _activePreviewOwner!._dismissPreview();
+    }
+    _dismissPreview(updateState: false);
+    final sessionId = ++_previewSessionId;
+    unawaited(HapticFeedback.mediumImpact());
+
+    final mediaQuery = MediaQuery.of(context);
+    final screenSize = mediaQuery.size;
+    final safePadding = mediaQuery.padding;
+    final anchorOrigin = renderBox.localToGlobal(Offset.zero);
+    final anchorTop = anchorOrigin.dy;
+    final anchorBottom = anchorTop + renderBox.size.height;
+
+    final isVisualMedia = widget.item.kind != TransferMediaKind.file;
+    final maxAllowedWidth = screenSize.width > 16.0
+        ? screenSize.width - 16.0
+        : screenSize.width;
+    final desiredWidth = screenSize.width > 32.0
+        ? screenSize.width - 32.0
+        : maxAllowedWidth;
+    final previewWidth = desiredWidth.clamp(
+      0.0,
+      maxAllowedWidth < 320.0 ? maxAllowedWidth : 320.0,
+    );
+    final preferredHeight = isVisualMedia ? 260.0 : 148.0;
+    final minAboveHeight = isVisualMedia ? 184.0 : 132.0;
+    final placement = computeFloatingPreviewPlacement(
+      anchorTop: anchorTop,
+      anchorBottom: anchorBottom,
+      preferredHeight: preferredHeight,
+      minAboveHeight: minAboveHeight,
+      screenHeight: screenSize.height,
+      topSafePadding: safePadding.top,
+      bottomSafePadding: safePadding.bottom,
+    );
+    final previewLeft = ((screenSize.width - previewWidth) / 2.0).clamp(
+      0.0,
+      screenSize.width,
+    );
+
+    final cached = isVisualMedia
+        ? widget.transferService.peekStagedItemPreview(widget.item.uri)
+        : null;
+    _previewData = cached;
+    _isLoadingPreview = isVisualMedia && cached == null;
+
+    if (mounted) {
+      setState(() {
+        _isPreviewActive = true;
+      });
+    }
+
+    final entry = OverlayEntry(
+      builder: (_) => _buildPreviewOverlay(
+        left: previewLeft,
+        top: placement.top,
+        width: previewWidth,
+        height: placement.height,
+        isVisualMedia: isVisualMedia,
+      ),
+    );
+    _previewEntry = entry;
+    _activePreviewOwner = this;
+    overlay.insert(entry);
+
+    if (isVisualMedia && cached == null) {
+      unawaited(_loadPreviewAsync(sessionId));
+    }
+  }
+
+  Future<void> _loadPreviewAsync(int sessionId) async {
+    final loaded = await widget.transferService.loadStagedItemPreview(
+      widget.item,
+    );
+    if (!mounted ||
+        _previewSessionId != sessionId ||
+        _previewEntry == null) {
+      return;
+    }
+    _previewData = loaded;
+    _isLoadingPreview = false;
+    _previewEntry?.markNeedsBuild();
+  }
+
+  void _dismissPreview({bool updateState = true}) {
+    _previewSessionId++;
+    final entry = _previewEntry;
+    _previewEntry = null;
+    _isLoadingPreview = false;
+    if (identical(_activePreviewOwner, this)) {
+      _activePreviewOwner = null;
+    }
+    if (entry != null) {
+      entry.remove();
+      entry.dispose();
+    }
+    if (updateState && mounted && _isPreviewActive) {
+      setState(() {
+        _isPreviewActive = false;
+      });
+    } else {
+      _isPreviewActive = false;
+    }
+  }
+
+  Widget _buildPreviewOverlay({
+    required double left,
+    required double top,
+    required double width,
+    required double height,
+    required bool isVisualMedia,
+  }) {
+    final palette = widget.palette;
+    final item = widget.item;
+    return IgnorePointer(
+      ignoring: true,
+      child: Material(
+        key: const Key('staged_item_preview_overlay'),
+        color: Colors.transparent,
+        child: Stack(
+          children: <Widget>[
+            Positioned.fill(
+              child: ColoredBox(
+                color: Colors.black.withValues(
+                  alpha: palette.isDark ? 0.38 : 0.22,
+                ),
+              ),
+            ),
+            Positioned(
+              left: left,
+              top: top,
+              width: width,
+              height: height,
+              child: TweenAnimationBuilder<double>(
+                tween: Tween<double>(begin: 0.0, end: 1.0),
+                duration: const Duration(milliseconds: 140),
+                curve: Curves.easeOutCubic,
+                builder: (context, progress, child) {
+                  return Opacity(
+                    opacity: progress,
+                    child: Transform.translate(
+                      offset: Offset(0, (1.0 - progress) * 12.0),
+                      child: Transform.scale(
+                        scale: 0.94 + (0.06 * progress),
+                        alignment: Alignment.bottomCenter,
+                        child: child,
+                      ),
+                    ),
+                  );
+                },
+                child: Container(
+                  key: const Key('staged_item_preview_card'),
+                  decoration: BoxDecoration(
+                    color: palette.surface,
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(
+                      color: palette.accent.withValues(
+                        alpha: palette.isDark ? 0.72 : 0.55,
+                      ),
+                      width: 1.3,
+                    ),
+                    boxShadow: <BoxShadow>[
+                      BoxShadow(
+                        color: Colors.black.withValues(
+                          alpha: palette.isDark ? 0.55 : 0.24,
+                        ),
+                        blurRadius: 24,
+                        offset: const Offset(0, 10),
+                      ),
+                    ],
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                  child: isVisualMedia
+                      ? _buildMediaPreviewCardContent(palette, item)
+                      : _buildFilePreviewCardContent(palette, item),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildMediaPreviewCardContent(
+    AppPalette palette,
+    PickedMediaItem item,
+  ) {
+    final preview = _previewData;
+    final durationMs = preview?.durationMs;
+    final durationLabel = (durationMs != null && durationMs > 0)
+        ? formatMediaDuration(durationMs)
+        : '';
+    final isVideo = item.kind == TransferMediaKind.video;
+    final kindLabel = isVideo ? '影片' : '照片';
+
+    final metaParts = <String>[
+      kindLabel,
+      formatTransferBytes(item.size),
+      if (preview?.width != null &&
+          preview?.height != null &&
+          preview!.width! > 0 &&
+          preview.height! > 0)
+        '${preview.width}×${preview.height}',
+      if (durationLabel.isNotEmpty) durationLabel,
+    ];
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Expanded(
+          child: Container(
+            color: const Color(0xFF10131A),
+            child: Stack(
+              fit: StackFit.expand,
+              children: <Widget>[
+                if (_isLoadingPreview)
+                  Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        SizedBox(
+                          width: 24,
+                          height: 24,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2.4,
+                            color: palette.accent,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        const Text(
+                          '載入預覽中...',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: Colors.white70,
+                          ),
+                        ),
+                      ],
+                    ),
+                  )
+                else if (preview != null && preview.hasThumbnail)
+                  Image.memory(
+                    preview.thumbnailBytes!,
+                    key: const Key('staged_preview_image'),
+                    fit: BoxFit.contain,
+                    gaplessPlayback: true,
+                    errorBuilder: (_, _, _) => _buildPreviewUnavailable(
+                      isVideo: isVideo,
+                    ),
+                  )
+                else
+                  _buildPreviewUnavailable(isVideo: isVideo),
+                if (isVideo && !_isLoadingPreview)
+                  Center(
+                    child: Container(
+                      width: 44,
+                      height: 44,
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.52),
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                          color: Colors.white.withValues(alpha: 0.8),
+                          width: 1.4,
+                        ),
+                      ),
+                      child: const Icon(
+                        Icons.play_arrow_rounded,
+                        color: Colors.white,
+                        size: 28,
+                      ),
+                    ),
+                  ),
+                if (isVideo && durationLabel.isNotEmpty)
+                  Positioned(
+                    right: 10,
+                    bottom: 10,
+                    child: Container(
+                      key: const Key('preview_video_duration'),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 3,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.76),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          const Icon(
+                            Icons.videocam_rounded,
+                            size: 13,
+                            color: Colors.white,
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            durationLabel,
+                            style: const TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 9, 12, 10),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Text(
+                item.name,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w700,
+                  color: palette.textPrimary,
+                  height: 1.25,
+                ),
+              ),
+              const SizedBox(height: 3),
+              Text(
+                metaParts.join(' · '),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 11,
+                  color: palette.textMuted,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildPreviewUnavailable({required bool isVideo}) {
+    return Center(
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Padding(
+          padding: const EdgeInsets.all(8),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Icon(
+                isVideo
+                    ? Icons.videocam_off_rounded
+                    : Icons.broken_image_rounded,
+                size: 36,
+                color: Colors.white60,
+              ),
+              const SizedBox(height: 6),
+              const Text(
+                '無法產生預覽縮圖',
+                style: TextStyle(fontSize: 12, color: Colors.white70),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildFilePreviewCardContent(
+    AppPalette palette,
+    PickedMediaItem item,
+  ) {
+    return Padding(
+      padding: const EdgeInsets.all(14),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: <Widget>[
+          Container(
+            width: 52,
+            height: 52,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: palette.wifiBlue.withValues(
+                alpha: palette.isDark ? 0.22 : 0.14,
+              ),
+              borderRadius: BorderRadius.circular(13),
+            ),
+            child: Icon(
+              Icons.insert_drive_file_rounded,
+              size: 28,
+              color: palette.wifiBlue,
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: SingleChildScrollView(
+              physics: const NeverScrollableScrollPhysics(),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisAlignment: MainAxisAlignment.center,
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Text(
+                    item.name,
+                    key: const Key('preview_file_full_name'),
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w700,
+                      color: palette.textPrimary,
+                      height: 1.3,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    '檔案 · ${formatTransferBytes(item.size)}',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: palette.accent,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    item.mime,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: palette.textMuted,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = widget.palette;
+    final item = widget.item;
+    final IconData iconData;
+    final String kindLabel;
+    final Color badgeColor;
+    switch (item.kind) {
+      case TransferMediaKind.photo:
+        iconData = Icons.image_rounded;
+        kindLabel = '照片';
+        badgeColor = palette.accent;
+      case TransferMediaKind.video:
+        iconData = Icons.videocam_rounded;
+        kindLabel = '影片';
+        badgeColor = palette.usbGreen;
+      case TransferMediaKind.file:
+        iconData = Icons.insert_drive_file_rounded;
+        kindLabel = '檔案';
+        badgeColor = palette.wifiBlue;
+    }
+
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 120),
+      decoration: BoxDecoration(
+        color: _isPreviewActive
+            ? palette.accent.withValues(alpha: palette.isDark ? 0.16 : 0.10)
+            : Colors.transparent,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: <Widget>[
+          Expanded(
+            child: GestureDetector(
+              key: Key('staged_item_row_${widget.index}'),
+              behavior: HitTestBehavior.opaque,
+              onLongPressStart: (_) => _openPreview(),
+              onLongPressEnd: (_) => _dismissPreview(),
+              onLongPressCancel: _dismissPreview,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 2),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: <Widget>[
+                    Container(
+                      width: 34,
+                      height: 34,
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: badgeColor.withValues(
+                          alpha: palette.isDark ? 0.18 : 0.12,
+                        ),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Icon(iconData, size: 18, color: badgeColor),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Text(
+                            item.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w600,
+                              color: palette.textPrimary,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            '$kindLabel · ${formatTransferBytes(item.size)}',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              color: palette.textMuted,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 4),
+          IconButton(
+            key: Key('remove_staged_${widget.index}'),
+            tooltip: '移除此項',
+            visualDensity: VisualDensity.compact,
+            constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+            padding: EdgeInsets.zero,
+            onPressed: () {
+              _dismissPreview(updateState: false);
+              widget.transferService.removeStagedItem(item.uri);
+            },
+            icon: Icon(
+              Icons.close_rounded,
+              size: 18,
+              color: palette.textMuted,
+            ),
+          ),
+        ],
+      ),
+    );
   }
 }

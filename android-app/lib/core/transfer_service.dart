@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:developer' as developer;
 import 'dart:io';
@@ -72,6 +73,32 @@ HttpClient createPinnedTransferHttpClient({
 }
 
 /**
+ * Decoded lightweight thumbnail and optional video duration for staged item long-press preview.
+ */
+class MediaPreviewData {
+  /**
+   * Creates an immutable MediaPreviewData snapshot.
+   */
+  const MediaPreviewData({
+    this.thumbnailBytes,
+    this.width,
+    this.height,
+    this.durationMs,
+  });
+
+  final Uint8List? thumbnailBytes;
+  final int? width;
+  final int? height;
+  final int? durationMs;
+
+  /**
+   * Reports whether decoded thumbnail bytes are available for rendering.
+   */
+  bool get hasThumbnail =>
+      thumbnailBytes != null && thumbnailBytes!.isNotEmpty;
+}
+
+/**
  * Abstract native Android bridge for Photo Picker, SAF, Share Sheet, streaming URI reads, and MediaStore writes.
  */
 abstract class MediaPlatformBridge {
@@ -125,6 +152,15 @@ abstract class MediaPlatformBridge {
    * Deletes leftover .part/.tmp staging files in cacheDir/transfers/.
    */
   Future<int> cleanupOldTransfers();
+
+  /**
+   * Loads a lightweight downsampled thumbnail (and optional video duration) for a content:// URI.
+   */
+  Future<MediaPreviewData?> loadMediaPreview({
+    required String uri,
+    required TransferMediaKind kind,
+    int maxSizePx = 720,
+  });
 }
 
 /**
@@ -253,6 +289,38 @@ class MethodChannelMediaPlatformBridge implements MediaPlatformBridge {
     final count = await _channel.invokeMethod<int>('cleanupOldTransfers');
     return count ?? 0;
   }
+
+  @override
+  Future<MediaPreviewData?> loadMediaPreview({
+    required String uri,
+    required TransferMediaKind kind,
+    int maxSizePx = 720,
+  }) async {
+    final raw = await _channel.invokeMethod<dynamic>(
+      'loadMediaPreview',
+      <String, dynamic>{
+        'uri': uri,
+        'kind': kind.wireValue,
+        'maxSizePx': maxSizePx,
+      },
+    );
+    if (raw is! Map<Object?, Object?>) {
+      return null;
+    }
+    final rawBytes = raw['bytes'];
+    final bytes = rawBytes is Uint8List
+        ? rawBytes
+        : (rawBytes is List<int> ? Uint8List.fromList(rawBytes) : null);
+    final rawWidth = raw['width'];
+    final rawHeight = raw['height'];
+    final rawDuration = raw['durationMs'];
+    return MediaPreviewData(
+      thumbnailBytes: bytes,
+      width: rawWidth is num ? rawWidth.toInt() : null,
+      height: rawHeight is num ? rawHeight.toInt() : null,
+      durationMs: rawDuration is num ? rawDuration.toInt() : null,
+    );
+  }
 }
 
 /**
@@ -366,7 +434,13 @@ class TransferService extends ChangeNotifier {
   bool _hasPendingShareFocus = false;
   int _itemSequence = 0;
 
+  static const int _maxPreviewCacheEntries = 24;
+
   final List<PickedMediaItem> _stagedItems = <PickedMediaItem>[];
+  final LinkedHashMap<String, MediaPreviewData> _previewCache =
+      LinkedHashMap<String, MediaPreviewData>();
+  final Map<String, Completer<MediaPreviewData?>> _inFlightPreviews =
+      <String, Completer<MediaPreviewData?>>{};
   final List<TransferQueueItem> _items = <TransferQueueItem>[];
   final List<TransferOffer> _pendingIncomingOffers = <TransferOffer>[];
   final Set<String> _cancelledItemIds = <String>{};
@@ -582,6 +656,7 @@ class TransferService extends ChangeNotifier {
     }
     final before = _stagedItems.length;
     _stagedItems.removeWhere((item) => item.uri == uri);
+    _previewCache.remove(uri);
     if (_stagedItems.length != before) {
       _notifySafe();
     }
@@ -595,7 +670,96 @@ class TransferService extends ChangeNotifier {
       return;
     }
     _stagedItems.clear();
+    _previewCache.clear();
     _notifySafe();
+  }
+
+  /**
+   * Returns an already-cached preview for [uri] synchronously if available.
+   */
+  MediaPreviewData? peekStagedItemPreview(String uri) {
+    final cached = _previewCache.remove(uri);
+    if (cached == null) {
+      return null;
+    }
+    _previewCache[uri] = cached;
+    return cached;
+  }
+
+  /**
+   * Loads and caches a lightweight thumbnail/duration preview for a staged photo or video item.
+   * Non-media files return null immediately without calling into native code.
+   * Failed or empty results are not negative-cached so subsequent long-press attempts can retry.
+   */
+  Future<MediaPreviewData?> loadStagedItemPreview(
+    PickedMediaItem item, {
+    int maxSizePx = 720,
+  }) {
+    if (_disposed ||
+        item.uri.isEmpty ||
+        item.kind == TransferMediaKind.file) {
+      return Future<MediaPreviewData?>.value(null);
+    }
+    final cached = _previewCache.remove(item.uri);
+    if (cached != null) {
+      _previewCache[item.uri] = cached;
+      return Future<MediaPreviewData?>.value(cached);
+    }
+    final existingCompleter = _inFlightPreviews[item.uri];
+    if (existingCompleter != null) {
+      return existingCompleter.future;
+    }
+    final completer = Completer<MediaPreviewData?>();
+    _inFlightPreviews[item.uri] = completer;
+    unawaited(_fetchAndResolvePreview(item, maxSizePx, completer));
+    return completer.future;
+  }
+
+  Future<void> _fetchAndResolvePreview(
+    PickedMediaItem item,
+    int maxSizePx,
+    Completer<MediaPreviewData?> completer,
+  ) async {
+    try {
+      final loaded = await _bridge.loadMediaPreview(
+        uri: item.uri,
+        kind: item.kind,
+        maxSizePx: maxSizePx,
+      );
+      if (_disposed) {
+        if (!completer.isCompleted) {
+          completer.complete(null);
+        }
+        return;
+      }
+      final hasUsableData =
+          loaded != null &&
+          (loaded.hasThumbnail ||
+              (loaded.durationMs != null && loaded.durationMs! > 0));
+      if (hasUsableData &&
+          _stagedItems.any((staged) => staged.uri == item.uri)) {
+        _previewCache.remove(item.uri);
+        _previewCache[item.uri] = loaded;
+        while (_previewCache.length > _maxPreviewCacheEntries) {
+          _previewCache.remove(_previewCache.keys.first);
+        }
+      }
+      if (!completer.isCompleted) {
+        completer.complete(loaded);
+      }
+    } catch (error) {
+      developer.log(
+        'Failed to load staged media preview: $error',
+        name: 'phoneTyping.transfer',
+      );
+      if (!completer.isCompleted) {
+        completer.complete(null);
+      }
+    } finally {
+      if (identical(_inFlightPreviews[item.uri], completer)) {
+        _inFlightPreviews.remove(item.uri);
+      }
+    }
   }
 
   /**
@@ -644,6 +808,7 @@ class TransferService extends ChangeNotifier {
     }
     final toSend = List<PickedMediaItem>.from(_stagedItems);
     _stagedItems.clear();
+    _previewCache.clear();
     await enqueuePickedItems(toSend);
     return toSend.length;
   }
@@ -2006,6 +2171,13 @@ class TransferService extends ChangeNotifier {
     unawaited(_statusSub?.cancel() ?? Future<void>.value());
     _activeHttpClient?.close(force: true);
     _activeHttpClient = null;
+    _previewCache.clear();
+    for (final pending in _inFlightPreviews.values) {
+      if (!pending.isCompleted) {
+        pending.complete(null);
+      }
+    }
+    _inFlightPreviews.clear();
     super.dispose();
   }
 }

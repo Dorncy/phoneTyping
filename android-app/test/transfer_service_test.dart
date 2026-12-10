@@ -5,6 +5,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -225,6 +226,11 @@ class _FakeMediaBridge implements MediaPlatformBridge {
   List<PickedMediaItem> coldSharedItems = const <PickedMediaItem>[];
   void Function(List<PickedMediaItem> items)? _sharedHandler;
   final List<Map<String, dynamic>> savedDownloads = <Map<String, dynamic>>[];
+  final Map<String, MediaPreviewData?> previewResults =
+      <String, MediaPreviewData?>{};
+  final Map<String, Completer<MediaPreviewData?>> pendingPreviewCompleters =
+      <String, Completer<MediaPreviewData?>>{};
+  final List<String> previewLoadCalls = <String>[];
   int cleanupCalls = 0;
 
   void pushWarmSharedItems(List<PickedMediaItem> items) {
@@ -316,6 +322,20 @@ class _FakeMediaBridge implements MediaPlatformBridge {
   Future<int> cleanupOldTransfers() async {
     cleanupCalls++;
     return 0;
+  }
+
+  @override
+  Future<MediaPreviewData?> loadMediaPreview({
+    required String uri,
+    required TransferMediaKind kind,
+    int maxSizePx = 720,
+  }) async {
+    previewLoadCalls.add(uri);
+    final pending = pendingPreviewCompleters[uri];
+    if (pending != null) {
+      return pending.future;
+    }
+    return previewResults[uri];
   }
 }
 
@@ -2156,6 +2176,395 @@ void main() {
         await tester.tap(find.byKey(const Key('pick_files_button')));
         await tester.pumpAndSettle();
         expect(find.text('開啟檔案選擇器失敗，請稍後再試'), findsOneWidget);
+      },
+    );
+
+    test(
+      'formatMediaDuration and computeFloatingPreviewTop handle normal, top-edge, and hour durations',
+      () {
+        expect(formatMediaDuration(-1), '');
+        expect(formatMediaDuration(0), '00:00');
+        expect(formatMediaDuration(9000), '00:09');
+        expect(formatMediaDuration(84000), '01:24');
+        expect(formatMediaDuration(3661000), '1:01:01');
+
+        // Sufficient room above anchor -> floats directly above row.
+        final aboveTop = computeFloatingPreviewTop(
+          anchorTop: 420.0,
+          anchorBottom: 472.0,
+          previewHeight: 260.0,
+          screenHeight: 800.0,
+          topSafePadding: 24.0,
+          bottomSafePadding: 16.0,
+        );
+        expect(aboveTop, closeTo(150.0, 0.01));
+        expect(aboveTop + 260.0, lessThan(420.0));
+
+        // Adaptive height lets first staged item still float upward above the user's finger.
+        final adapted = computeFloatingPreviewPlacement(
+          anchorTop: 265.0,
+          anchorBottom: 315.0,
+          preferredHeight: 260.0,
+          minAboveHeight: 184.0,
+          screenHeight: 800.0,
+          topSafePadding: 24.0,
+          bottomSafePadding: 16.0,
+        );
+        expect(adapted.top, greaterThanOrEqualTo(34.0));
+        expect(adapted.top + adapted.height, lessThanOrEqualTo(255.0));
+        expect(adapted.height, greaterThanOrEqualTo(184.0));
+
+        // Near top of screen -> avoids clipping above safe area by placing below anchor.
+        final topEdgeTop = computeFloatingPreviewTop(
+          anchorTop: 90.0,
+          anchorBottom: 140.0,
+          previewHeight: 260.0,
+          screenHeight: 800.0,
+          topSafePadding: 24.0,
+          bottomSafePadding: 16.0,
+        );
+        expect(topEdgeTop, closeTo(150.0, 0.01));
+        expect(topEdgeTop, greaterThanOrEqualTo(34.0));
+
+        // Ultra-short viewport and preferredHeight < 120 must never throw ArgumentError or overflow bottom edge.
+        final shortPlacement = computeFloatingPreviewPlacement(
+          anchorTop: 60.0,
+          anchorBottom: 90.0,
+          preferredHeight: 90.0,
+          minAboveHeight: 110.0,
+          screenHeight: 140.0,
+          topSafePadding: 24.0,
+          bottomSafePadding: 16.0,
+        );
+        expect(shortPlacement.top, closeTo(34.0, 0.01));
+        expect(shortPlacement.height, closeTo(80.0, 0.01));
+        expect(shortPlacement.top + shortPlacement.height, lessThanOrEqualTo(114.0));
+      },
+    );
+
+    test(
+      'TransferService caches staged media previews, skips native calls for files, and evicts on remove/clear',
+      () async {
+        final tinyPng = Uint8List.fromList(const <int>[
+          0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+          0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+          0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+          0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
+          0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41,
+          0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
+          0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00,
+          0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE,
+          0x42, 0x60, 0x82,
+        ]);
+        final storage = await StorageService.create();
+        final transport = _TransferFakeTransport();
+        final manager = ConnectionManager(
+          clientId: 'android-preview-cache',
+          initialPairedPc: pairedPc,
+          backoffPolicy: BackoffPolicy(jitterRatio: 0.0, random: Random(17)),
+          discoveryService: _NoopDiscovery(),
+          heartbeatInterval: const Duration(minutes: 5),
+          connector: ({
+            required String host,
+            required int port,
+            required String expectedCertSha256,
+            required Duration timeout,
+          }) async => transport,
+        );
+        addTearDown(manager.dispose);
+
+        const photoItem = PickedMediaItem(
+          uri: 'content://media/photo_cache_1',
+          name: 'IMG_CACHE.jpg',
+          size: 4096,
+          mime: 'image/jpeg',
+          kind: TransferMediaKind.photo,
+        );
+        const fileItem = PickedMediaItem(
+          uri: 'content://docs/manual_cache.pdf',
+          name: 'manual.pdf',
+          size: 12000,
+          mime: 'application/pdf',
+          kind: TransferMediaKind.file,
+        );
+        final bridge = _FakeMediaBridge(cacheDir: tempDir);
+        bridge.previewResults[photoItem.uri] = MediaPreviewData(
+          thumbnailBytes: tinyPng,
+          width: 400,
+          height: 300,
+        );
+        final service = TransferService(
+          connectionManager: manager,
+          storageService: storage,
+          bridge: bridge,
+        );
+        addTearDown(service.dispose);
+
+        service.stagePickedItems(const <PickedMediaItem>[photoItem, fileItem]);
+
+        // Non-media file must never invoke native thumbnail loader.
+        final filePreview = await service.loadStagedItemPreview(fileItem);
+        expect(filePreview, isNull);
+        expect(bridge.previewLoadCalls, isEmpty);
+
+        // First photo load hits bridge; second hits cache without extra native call.
+        final first = await service.loadStagedItemPreview(photoItem);
+        expect(first?.hasThumbnail, isTrue);
+        expect(bridge.previewLoadCalls.length, 1);
+        expect(service.peekStagedItemPreview(photoItem.uri)?.hasThumbnail, isTrue);
+
+        final second = await service.loadStagedItemPreview(photoItem);
+        expect(second?.hasThumbnail, isTrue);
+        expect(bridge.previewLoadCalls.length, 1);
+
+        // Removing the staged item evicts its cached preview.
+        service.removeStagedItem(photoItem.uri);
+        expect(service.peekStagedItemPreview(photoItem.uri), isNull);
+
+        // Transient null result must NOT be negative-cached; retry succeeds once data is available.
+        const retryItem = PickedMediaItem(
+          uri: 'content://media/photo_retry_1',
+          name: 'IMG_RETRY.jpg',
+          size: 4096,
+          mime: 'image/jpeg',
+          kind: TransferMediaKind.photo,
+        );
+        service.stagePickedItems(const <PickedMediaItem>[retryItem]);
+        final failedFirst = await service.loadStagedItemPreview(retryItem);
+        expect(failedFirst, isNull);
+        expect(service.peekStagedItemPreview(retryItem.uri), isNull);
+        bridge.previewResults[retryItem.uri] = MediaPreviewData(
+          thumbnailBytes: tinyPng,
+          width: 200,
+          height: 200,
+        );
+        final succeededRetry = await service.loadStagedItemPreview(retryItem);
+        expect(succeededRetry?.hasThumbnail, isTrue);
+        expect(service.peekStagedItemPreview(retryItem.uri)?.hasThumbnail, isTrue);
+
+        // LRU cap (24 entries) evicts oldest untouched entry once 25 distinct previews are cached.
+        final lruItems = List<PickedMediaItem>.generate(
+          25,
+          (i) => PickedMediaItem(
+            uri: 'content://media/lru_$i',
+            name: 'IMG_LRU_$i.jpg',
+            size: 1024,
+            mime: 'image/jpeg',
+            kind: TransferMediaKind.photo,
+          ),
+        );
+        service.clearStagedItems();
+        service.stagePickedItems(lruItems);
+        for (final it in lruItems) {
+          bridge.previewResults[it.uri] = MediaPreviewData(
+            thumbnailBytes: tinyPng,
+            width: 100,
+            height: 100,
+          );
+          await service.loadStagedItemPreview(it);
+        }
+        expect(service.peekStagedItemPreview('content://media/lru_0'), isNull);
+        expect(
+          service.peekStagedItemPreview('content://media/lru_24')?.hasThumbnail,
+          isTrue,
+        );
+
+        // Concurrent in-flight preview deduplicates native calls and resolves to null if disposed early.
+        const inflightItem = PickedMediaItem(
+          uri: 'content://media/inflight_dispose',
+          name: 'IMG_INFLIGHT.jpg',
+          size: 2048,
+          mime: 'image/jpeg',
+          kind: TransferMediaKind.photo,
+        );
+        final disposableService = TransferService(
+          connectionManager: manager,
+          storageService: storage,
+          bridge: bridge,
+        );
+        disposableService.stagePickedItems(const <PickedMediaItem>[inflightItem]);
+        bridge.pendingPreviewCompleters[inflightItem.uri] =
+            Completer<MediaPreviewData?>();
+        final callsBefore = bridge.previewLoadCalls.length;
+        final f1 = disposableService.loadStagedItemPreview(inflightItem);
+        final f2 = disposableService.loadStagedItemPreview(inflightItem);
+        expect(bridge.previewLoadCalls.length, callsBefore + 1);
+        disposableService.dispose();
+        expect(await f1, isNull);
+        expect(await f2, isNull);
+      },
+    );
+
+    testWidgets(
+      'TransferPage shows upward floating preview on long-press for photo, video with duration, and file, then dismisses on release',
+      (WidgetTester tester) async {
+        final tinyPng = Uint8List.fromList(const <int>[
+          0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+          0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+          0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+          0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
+          0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41,
+          0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
+          0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00,
+          0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE,
+          0x42, 0x60, 0x82,
+        ]);
+
+        tester.view.physicalSize = const Size(400, 820);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final storage = await StorageService.create();
+        final transport = _TransferFakeTransport();
+        final manager = ConnectionManager(
+          clientId: 'android-preview-widget',
+          initialPairedPc: pairedPc,
+          backoffPolicy: BackoffPolicy(jitterRatio: 0.0, random: Random(18)),
+          discoveryService: _NoopDiscovery(),
+          heartbeatInterval: const Duration(minutes: 5),
+          connector: ({
+            required String host,
+            required int port,
+            required String expectedCertSha256,
+            required Duration timeout,
+          }) async => transport,
+        );
+        addTearDown(manager.dispose);
+
+        const photoItem = PickedMediaItem(
+          uri: 'content://media/preview_photo',
+          name: 'IMG_SUNSET_PREVIEW.jpg',
+          size: 3200000,
+          mime: 'image/jpeg',
+          kind: TransferMediaKind.photo,
+        );
+        const videoItem = PickedMediaItem(
+          uri: 'content://media/preview_video',
+          name: 'VID_TRIP_4K.mp4',
+          size: 48000000,
+          mime: 'video/mp4',
+          kind: TransferMediaKind.video,
+        );
+        const fileItem = PickedMediaItem(
+          uri: 'content://docs/preview_report',
+          name: 'very_long_quarterly_financial_report_final_v2.pdf',
+          size: 512000,
+          mime: 'application/pdf',
+          kind: TransferMediaKind.file,
+        );
+
+        final bridge = _FakeMediaBridge(cacheDir: tempDir);
+        bridge.previewResults[photoItem.uri] = MediaPreviewData(
+          thumbnailBytes: tinyPng,
+          width: 1200,
+          height: 900,
+        );
+        bridge.previewResults[videoItem.uri] = MediaPreviewData(
+          thumbnailBytes: tinyPng,
+          width: 1920,
+          height: 1080,
+          durationMs: 84000,
+        );
+
+        final service = TransferService(
+          connectionManager: manager,
+          storageService: storage,
+          bridge: bridge,
+        );
+        addTearDown(service.dispose);
+        service.stagePickedItems(const <PickedMediaItem>[
+          photoItem,
+          videoItem,
+          fileItem,
+        ]);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildPhoneTypingTheme(),
+            home: Scaffold(
+              body: TransferPage(
+                connectionManager: manager,
+                transferService: service,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('staged_preview_hint')), findsOneWidget);
+        expect(find.byKey(const Key('staged_item_preview_overlay')), findsNothing);
+
+        // 1) Long-press photo row -> floating preview appears above row with image, then dismisses on release.
+        final photoRowFinder = find.byKey(const Key('staged_item_row_0'));
+        final photoRowTop = tester.getTopLeft(photoRowFinder).dy;
+        final photoGesture = await tester.startGesture(
+          tester.getCenter(photoRowFinder),
+        );
+        await tester.pump(kLongPressTimeout + const Duration(milliseconds: 50));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('staged_item_preview_overlay')),
+          findsOneWidget,
+        );
+        expect(find.byKey(const Key('staged_preview_image')), findsOneWidget);
+        final previewCardRect = tester.getRect(
+          find.byKey(const Key('staged_item_preview_card')),
+        );
+        expect(previewCardRect.bottom, lessThanOrEqualTo(photoRowTop));
+
+        await photoGesture.up();
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('staged_item_preview_overlay')), findsNothing);
+
+        // 2) Long-press video row -> floating preview shows cover image + formatted duration pill "01:24".
+        final videoRowFinder = find.byKey(const Key('staged_item_row_1'));
+        final videoGesture = await tester.startGesture(
+          tester.getCenter(videoRowFinder),
+        );
+        await tester.pump(kLongPressTimeout + const Duration(milliseconds: 50));
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('staged_preview_image')), findsOneWidget);
+        expect(find.byKey(const Key('preview_video_duration')), findsOneWidget);
+        expect(find.text('01:24'), findsOneWidget);
+
+        await videoGesture.up();
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('staged_item_preview_overlay')), findsNothing);
+
+        // 3) Long-press general file row -> shows untruncated filename card with zero extra native thumbnail call.
+        final callsBeforeFile = bridge.previewLoadCalls.length;
+        final fileRowFinder = find.byKey(const Key('staged_item_row_2'));
+        final fileGesture = await tester.startGesture(
+          tester.getCenter(fileRowFinder),
+        );
+        await tester.pump(kLongPressTimeout + const Duration(milliseconds: 50));
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('preview_file_full_name')), findsOneWidget);
+        expect(bridge.previewLoadCalls.length, callsBeforeFile);
+
+        await fileGesture.up();
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('staged_item_preview_overlay')), findsNothing);
+
+        // 4) Pointer cancel during active long-press dismisses preview cleanly without orphan overlay.
+        final cancelGesture = await tester.startGesture(
+          tester.getCenter(photoRowFinder),
+        );
+        await tester.pump(kLongPressTimeout + const Duration(milliseconds: 50));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const Key('staged_item_preview_overlay')),
+          findsOneWidget,
+        );
+        await cancelGesture.cancel();
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('staged_item_preview_overlay')), findsNothing);
       },
     );
   });

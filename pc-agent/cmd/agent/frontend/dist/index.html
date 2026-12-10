@@ -581,7 +581,7 @@
         <div id="railBrand" class="rail-brand">
           <img src="logo.png" alt="phoneTyping" draggable="false" />
           <span class="brand-name">phoneTyping</span>
-          <span id="verPill" class="ver-chip">v3.0.1</span>
+          <span id="verPill" class="ver-chip">v3.0.2</span>
         </div>
 
         <nav class="nav-list">
@@ -928,7 +928,7 @@
       document.getElementById('iconMoon').style.display = theme === 'dark' ? 'none' : 'block';
       document.getElementById('iconSun').style.display = theme === 'dark' ? 'block' : 'none';
       document.getElementById('btnTheme').title = theme === 'dark' ? '切換至暖米淺色主題' : '切換至深色主題';
-      document.getElementById('verPill').textContent = 'v' + (st.server_version || '3.0.1');
+      document.getElementById('verPill').textContent = 'v' + (st.server_version || '3.0.2');
 
       // Connection pill
       const connPill = document.getElementById('connPill');
@@ -1124,7 +1124,7 @@
       const upd = st.update || {};
       const banner = document.getElementById('updateBanner');
       const summary = document.getElementById('updateSummary');
-      const curVer = upd.current_version || st.server_version || '3.0.1';
+      const curVer = upd.current_version || st.server_version || '3.0.2';
       if (upd.update_available && upd.latest_version) {
         banner.classList.add('show');
         document.getElementById('updateBannerTitle').textContent = '發現新版本 v' + upd.latest_version + '（目前為 v' + curVer + '）';

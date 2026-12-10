@@ -2,9 +2,9 @@ package version
 
 /**
  * Version holds the semantic version string of the PC agent.
- * Overridable at build time via -ldflags "-X phonetyping/pc-agent/internal/version.Version=3.0.1".
+ * Overridable at build time via -ldflags "-X phonetyping/pc-agent/internal/version.Version=3.0.2".
  */
-var Version = "3.0.1"
+var Version = "3.0.2"
 
 const (
 	/**

@@ -46,7 +46,7 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
         }
     }
     if ([string]::IsNullOrWhiteSpace($Version)) {
-        $Version = '3.0.1'
+        $Version = '3.0.2'
     }
 }
 $Version = $Version -replace '^[vV]', ''

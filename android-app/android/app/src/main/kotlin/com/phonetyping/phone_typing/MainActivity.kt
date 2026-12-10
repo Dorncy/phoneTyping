@@ -5,6 +5,11 @@ import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -12,12 +17,14 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.provider.Settings
+import android.util.Size
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -25,6 +32,7 @@ import java.io.IOException
 import java.nio.ByteBuffer
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 
 /**
  * Main Flutter activity exposing native Android update, APK installation, and media transfer APIs via MethodChannel.
@@ -41,9 +49,14 @@ class MainActivity : FlutterActivity() {
         private const val REQ_PICK_FILES = 17892
         private const val MAX_CHUNK_READ_BYTES = 4 * 1024 * 1024
         private const val STREAM_BUFFER_BYTES = 64 * 1024
+        private const val DEFAULT_PREVIEW_MAX_PX = 720
+        private const val MIN_PREVIEW_MAX_PX = 64
+        private const val MAX_PREVIEW_MAX_PX = 1024
+        private const val PREVIEW_JPEG_QUALITY = 82
     }
 
     private val ioExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+    private val previewExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val sharedItemsLock = Any()
     private val pendingSharedItems = mutableListOf<Map<String, Any>>()
 
@@ -67,6 +80,7 @@ class MainActivity : FlutterActivity() {
         pendingPickerResult = null
         pendingPickerRequestCode = 0
         ioExecutor.shutdownNow()
+        previewExecutor.shutdownNow()
         super.onDestroy()
     }
 
@@ -162,6 +176,17 @@ class MainActivity : FlutterActivity() {
                 }
                 "getTransferCacheDir" -> result.success(ensureTransfersDir().canonicalPath)
                 "cleanupOldTransfers" -> result.success(cleanupTransfersDir())
+                "loadMediaPreview" -> {
+                    val uriStr = call.argument<String>("uri")
+                    val kind = call.argument<String>("kind") ?: "file"
+                    val rawMax = call.argument<Number>("maxSizePx")?.toInt() ?: DEFAULT_PREVIEW_MAX_PX
+                    if (uriStr.isNullOrBlank()) {
+                        result.success(null)
+                        return
+                    }
+                    val maxSizePx = rawMax.coerceIn(MIN_PREVIEW_MAX_PX, MAX_PREVIEW_MAX_PX)
+                    loadMediaPreviewAsync(uriStr, kind, maxSizePx, result)
+                }
                 else -> result.notImplemented()
             }
         } catch (ex: Exception) {
@@ -405,6 +430,272 @@ class MainActivity : FlutterActivity() {
             lower.startsWith("video/") -> "video"
             else -> "file"
         }
+    }
+
+    /**
+     * Loads a downsampled thumbnail and optional video duration for a content:// URI on a dedicated worker thread.
+     */
+    private fun loadMediaPreviewAsync(
+        uriStr: String,
+        kind: String,
+        maxSizePx: Int,
+        result: MethodChannel.Result,
+    ) {
+        if (kind != "photo" && kind != "video") {
+            result.success(null)
+            return
+        }
+        if (previewExecutor.isShutdown || isFinishing || isDestroyed) {
+            result.success(null)
+            return
+        }
+        try {
+            previewExecutor.execute {
+                val payload: Map<String, Any>? = try {
+                    val uri = Uri.parse(uriStr)
+                    if (!"content".equals(uri.scheme, ignoreCase = true)) {
+                        null
+                    } else if (kind == "video") {
+                        decodeVideoPreview(uri, maxSizePx)
+                    } else {
+                        decodePhotoPreview(uri, maxSizePx)
+                    }
+                } catch (_: Exception) {
+                    null
+                } catch (_: OutOfMemoryError) {
+                    null
+                }
+                runOnUiThread {
+                    result.success(payload)
+                }
+            }
+        } catch (_: RejectedExecutionException) {
+            result.success(null)
+        }
+    }
+
+    private fun decodePhotoPreview(uri: Uri, maxSizePx: Int): Map<String, Any>? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val loaded = try {
+                contentResolver.loadThumbnail(uri, Size(maxSizePx, maxSizePx), null)
+            } catch (_: Exception) {
+                null
+            } catch (_: OutOfMemoryError) {
+                null
+            }
+            if (loaded != null) {
+                val encoded = encodePreviewBitmap(loaded, maxSizePx)
+                if (encoded != null) {
+                    return encoded
+                }
+            }
+        }
+
+        val fallback = decodeDownsampledImageBitmap(uri, maxSizePx) ?: return null
+        return encodePreviewBitmap(fallback, maxSizePx)
+    }
+
+    private fun encodePreviewBitmap(source: Bitmap, maxSizePx: Int): Map<String, Any>? {
+        var working: Bitmap? = source
+        return try {
+            val software = ensureSoftwareBitmap(working!!) ?: return null
+            working = software
+            val scaled = scaleDownBitmapIfNeeded(software, maxSizePx)
+            working = scaled
+            val bytes = compressBitmapToJpeg(scaled) ?: return null
+            mapOf(
+                "bytes" to bytes,
+                "width" to scaled.width,
+                "height" to scaled.height,
+            )
+        } catch (_: Exception) {
+            null
+        } catch (_: OutOfMemoryError) {
+            null
+        } finally {
+            val bmp = working
+            if (bmp != null && !bmp.isRecycled) {
+                bmp.recycle()
+            }
+        }
+    }
+
+    private fun ensureSoftwareBitmap(bitmap: Bitmap): Bitmap? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            bitmap.config == Bitmap.Config.HARDWARE
+        ) {
+            val copied = try {
+                bitmap.copy(Bitmap.Config.ARGB_8888, false)
+            } catch (t: Throwable) {
+                if (!bitmap.isRecycled) {
+                    bitmap.recycle()
+                }
+                throw t
+            }
+            if (!bitmap.isRecycled) {
+                bitmap.recycle()
+            }
+            return copied
+        }
+        return bitmap
+    }
+
+    private fun decodeDownsampledImageBitmap(uri: Uri, maxSizePx: Int): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, bounds)
+        } ?: return null
+
+        val srcWidth = bounds.outWidth
+        val srcHeight = bounds.outHeight
+        if (srcWidth <= 0 || srcHeight <= 0) {
+            return null
+        }
+
+        var inSampleSize = 1
+        while ((srcWidth / inSampleSize) > maxSizePx * 2 || (srcHeight / inSampleSize) > maxSizePx * 2) {
+            inSampleSize *= 2
+        }
+
+        val decodeOpts = BitmapFactory.Options().apply {
+            this.inSampleSize = inSampleSize
+            inPreferredConfig = Bitmap.Config.RGB_565
+        }
+        val decoded = contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, decodeOpts)
+        } ?: return null
+
+        val rotated = applyExifOrientationIfNeeded(uri, decoded)
+        return scaleDownBitmapIfNeeded(rotated, maxSizePx)
+    }
+
+    private fun applyExifOrientationIfNeeded(uri: Uri, bitmap: Bitmap): Bitmap {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
+            return bitmap
+        }
+        val orientation = try {
+            contentResolver.openInputStream(uri)?.use { stream ->
+                ExifInterface(stream).getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL,
+                )
+            } ?: ExifInterface.ORIENTATION_NORMAL
+        } catch (_: Exception) {
+            ExifInterface.ORIENTATION_NORMAL
+        }
+        val matrix = Matrix()
+        when (orientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+            ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.preScale(-1f, 1f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.preScale(1f, -1f)
+            ExifInterface.ORIENTATION_TRANSPOSE -> {
+                matrix.postRotate(90f)
+                matrix.preScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_TRANSVERSE -> {
+                matrix.postRotate(270f)
+                matrix.preScale(-1f, 1f)
+            }
+            else -> return bitmap
+        }
+        val transformed = try {
+            Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+        } catch (t: Throwable) {
+            if (!bitmap.isRecycled) {
+                bitmap.recycle()
+            }
+            throw t
+        }
+        if (transformed !== bitmap && !bitmap.isRecycled) {
+            bitmap.recycle()
+        }
+        return transformed
+    }
+
+    private fun decodeVideoPreview(uri: Uri, maxSizePx: Int): Map<String, Any>? {
+        var durationMs: Long? = null
+        var frame: Bitmap? = null
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(this, uri)
+            val rawDuration = retriever
+                .extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                ?.toLongOrNull()
+            if (rawDuration != null && rawDuration > 0L) {
+                durationMs = rawDuration
+            }
+            frame = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                retriever.getScaledFrameAtTime(
+                    -1L,
+                    MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                    maxSizePx,
+                    maxSizePx,
+                )
+            } else {
+                retriever.getFrameAtTime(-1L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+            }
+        } catch (_: Exception) {
+            // Fall through to ContentResolver.loadThumbnail fallback below.
+        } finally {
+            try {
+                retriever.release()
+            } catch (_: Exception) {
+                // Ignore retriever release errors.
+            }
+        }
+
+        if (frame == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                frame = contentResolver.loadThumbnail(uri, Size(maxSizePx, maxSizePx), null)
+            } catch (_: Exception) {
+                frame = null
+            }
+        }
+
+        val payload = mutableMapOf<String, Any>()
+        if (durationMs != null) {
+            payload["durationMs"] = durationMs
+        }
+        if (frame != null) {
+            val encoded = encodePreviewBitmap(frame, maxSizePx)
+            if (encoded != null) {
+                payload.putAll(encoded)
+            }
+        }
+        return if (payload.isEmpty()) null else payload
+    }
+
+    private fun scaleDownBitmapIfNeeded(bitmap: Bitmap, maxSizePx: Int): Bitmap {
+        val maxDim = maxOf(bitmap.width, bitmap.height)
+        if (maxDim <= maxSizePx || maxDim <= 0) {
+            return bitmap
+        }
+        val ratio = maxSizePx.toFloat() / maxDim.toFloat()
+        val dstW = (bitmap.width * ratio).toInt().coerceAtLeast(1)
+        val dstH = (bitmap.height * ratio).toInt().coerceAtLeast(1)
+        val scaled = try {
+            Bitmap.createScaledBitmap(bitmap, dstW, dstH, true)
+        } catch (t: Throwable) {
+            if (!bitmap.isRecycled) {
+                bitmap.recycle()
+            }
+            throw t
+        }
+        if (scaled !== bitmap && !bitmap.isRecycled) {
+            bitmap.recycle()
+        }
+        return scaled
+    }
+
+    private fun compressBitmapToJpeg(bitmap: Bitmap): ByteArray? {
+        val out = ByteArrayOutputStream()
+        val ok = bitmap.compress(Bitmap.CompressFormat.JPEG, PREVIEW_JPEG_QUALITY, out)
+        if (!ok || out.size() <= 0) {
+            return null
+        }
+        return out.toByteArray()
     }
 
     private fun readUriChunkAsync(
